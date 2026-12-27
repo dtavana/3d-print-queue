@@ -1,0 +1,122 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+
+      - name: Check, test, and build frontend
+        run: cd frontend && npm ci && npm run typecheck && npm run test && npm run build
+
+      - name: Lint and test backend
+        run: cd backend && cargo clippy --all-targets -- -D warnings && cargo test
+
+  publish:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/dtavana/3d-print-queue
+          tags: |
+            type=raw,value=latest
+            type=sha,prefix=sha-
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Trigger Renovate in homelab
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.HOMELAB_RENOVATE_TRIGGER_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::HOMELAB_RENOVATE_TRIGGER_TOKEN is not set; skipping Renovate trigger."
+            exit 0
+          fi
+
+          python3 - <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          repo = "dtavana/homelab"
+          issue = "2"
+          unchecked = "- [ ] <!-- manual job -->"
+          checked = "- [x] <!-- manual job -->"
+
+          body = subprocess.check_output(
+              ["gh", "api", f"repos/{repo}/issues/{issue}", "--jq", ".body"],
+              text=True,
+          )
+
+          if checked in body:
+              print("Renovate manual trigger already checked; skipping.")
+              sys.exit(0)
+
+          if unchecked not in body:
+              print("::warning::Could not find Renovate manual trigger checkbox in issue #2.")
+              sys.exit(1)
+
+          updated = body.replace(unchecked, checked, 1)
+          payload = json.dumps({"body": updated})
+          subprocess.run(
+              ["gh", "api", "-X", "PATCH", f"repos/{repo}/issues/{issue}", "--input", "-"],
+              input=payload,
+              text=True,
+              check=True,
+              stdout=subprocess.DEVNULL,
+          )
+          print("Triggered Mend Renovate run on dtavana/homelab (issue #2).")
+          PY

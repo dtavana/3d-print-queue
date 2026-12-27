@@ -1,0 +1,114 @@
+import type { AmsMatchSummary, ItemStage, PrintItem } from './types'
+
+export const STAGES: { id: ItemStage; label: string; accent: string }[] = [
+  { id: 'idea', label: 'Ideas', accent: 'text-amber-300' },
+  { id: 'ready', label: 'Ready', accent: 'text-sky-300' },
+  { id: 'printing', label: 'Printing', accent: 'text-emerald-300' },
+  { id: 'done', label: 'Done', accent: 'text-zinc-400' },
+]
+
+export function formatDuration(seconds: number | null | undefined): string | null {
+  if (!seconds || seconds <= 0) return null
+  const totalMinutes = Math.round(seconds / 60)
+  const hours = Math.floor(totalMinutes / 60)
+  const mins = totalMinutes % 60
+  if (hours === 0) return `${mins}m`
+  if (mins === 0) return `${hours}h`
+  return `${hours}h ${mins}m`
+}
+
+export function formatMinutes(minutes: number | null | undefined): string | null {
+  if (minutes === null || minutes === undefined || minutes <= 0) return null
+  return formatDuration(minutes * 60)
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+export function formatAmsBadgeLabel(match: AmsMatchSummary): string {
+  if (match.status === 'ready_exact') {
+    const slots = match.matched_slots
+      .map((s) => s.slot_label)
+      .filter((s): s is string => Boolean(s))
+    const unique = Array.from(new Set(slots)).map((s) => s.replace(/^AMS\s+/, ''))
+    return unique.length > 0 ? `Ready · ${unique.join(', ')}` : 'AMS Ready'
+  }
+  if (match.status === 'ready_material') {
+    return 'Material Ready'
+  }
+  if (match.status === 'swap_needed') {
+    return 'Swap Needed'
+  }
+  return ''
+}
+
+export function isAmsReady(match: AmsMatchSummary): boolean {
+  return match.status === 'ready_exact' || match.status === 'ready_material'
+}
+
+export interface FilterCriteria {
+  query: string
+  stage: ItemStage | 'all'
+  tag: string | null
+  amsReadyOnly: boolean
+}
+
+export function filterItems(items: PrintItem[], criteria: FilterCriteria): PrintItem[] {
+  const q = criteria.query.trim().toLowerCase()
+  return items.filter((item) => {
+    if (criteria.stage !== 'all' && item.stage !== criteria.stage) {
+      return false
+    }
+    if (criteria.tag && !item.tags.includes(criteria.tag)) {
+      return false
+    }
+    if (criteria.amsReadyOnly && !isAmsReady(item.ams_match)) {
+      return false
+    }
+    if (q) {
+      const hay = [
+        item.title,
+        item.notes,
+        item.source_site ?? '',
+        ...item.tags,
+        ...item.filaments.map((f) => f.material),
+      ]
+        .join(' ')
+        .toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+}
+
+export function siteDisplayName(site: string | null): string {
+  switch (site) {
+    case 'makerworld':
+      return 'MakerWorld'
+    case 'printables':
+      return 'Printables'
+    case 'thingiverse':
+      return 'Thingiverse'
+    case 'thangs':
+      return 'Thangs'
+    default:
+      return 'Link'
+  }
+}
+
+export function parseShareParams(search: string): { url: string; title: string; notes: string } | null {
+  const params = new URLSearchParams(search)
+  const rawUrl = params.get('url') ?? ''
+  const text = params.get('text') ?? ''
+  const title = params.get('title') ?? ''
+  const extractedUrl = rawUrl || text.match(/https?:\/\/\S+/)?.[0] || ''
+  if (!extractedUrl && !title && !text) return null
+  return {
+    url: extractedUrl,
+    title,
+    notes: extractedUrl && text !== extractedUrl ? text.replace(extractedUrl, '').trim() : '',
+  }
+}

@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - deployment.yaml
+  - service.yaml
+# Notes for ~/src/homelab (FluxCD):
+# - garage.yaml belongs under infrastructure/base/garage/ (namespace: garage-system)
+# - cnpg-database.yaml belongs under apps/base/postgres/ (namespace: postgres-system)
+# - environment secrets belong in *.sops.yaml under homelab/<component>/
