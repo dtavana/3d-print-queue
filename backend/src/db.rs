@@ -84,6 +84,10 @@ pub fn to_printer_response(rec: PrinterRecord, live: Option<PrinterLiveState>) -
     }
 }
 
+pub fn normalize_serial(raw: &str) -> String {
+    raw.trim().to_ascii_uppercase()
+}
+
 pub async fn create_printer(
     pool: &PgPool,
     req: CreatePrinterRequest,
@@ -91,6 +95,7 @@ pub async fn create_printer(
     let id = Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
     let model = req.model.unwrap_or_else(|| "P2S".to_string());
+    let serial = normalize_serial(&req.serial);
     let enabled = req.enabled.unwrap_or(true);
 
     sqlx::query(
@@ -100,7 +105,7 @@ pub async fn create_printer(
     .bind(&id)
     .bind(req.name.trim())
     .bind(model.trim())
-    .bind(req.serial.trim())
+    .bind(&serial)
     .bind(req.lan_ip.trim())
     .bind(req.access_code.trim())
     .bind(enabled)
@@ -113,7 +118,7 @@ pub async fn create_printer(
         id,
         name: req.name.trim().to_string(),
         model: model.trim().to_string(),
-        serial: req.serial.trim().to_string(),
+        serial,
         lan_ip: req.lan_ip.trim().to_string(),
         access_code: req.access_code.trim().to_string(),
         enabled,
@@ -137,7 +142,7 @@ pub async fn update_printer(
         rec.model = v.trim().to_string();
     }
     if let Some(v) = req.serial {
-        rec.serial = v.trim().to_string();
+        rec.serial = normalize_serial(&v);
     }
     if let Some(v) = req.lan_ip {
         rec.lan_ip = v.trim().to_string();
@@ -858,6 +863,14 @@ pub async fn record_print_completion(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_serial_trims_and_uppercases() {
+        assert_eq!(normalize_serial("  01p00a000000000  "), "01P00A000000000");
+        assert_eq!(normalize_serial("22e8aj5a2201465\n"), "22E8AJ5A2201465");
+        assert_eq!(normalize_serial("01P00A123456789"), "01P00A123456789");
+        assert_eq!(normalize_serial("   "), "");
+    }
 
     #[tokio::test]
     async fn crud_reorder_and_autocomplete_flow() {
