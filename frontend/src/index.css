@@ -56,8 +56,8 @@
   --app-media-badge-dark: rgb(9 9 11 / 0.85);
   --app-media-badge-foreground-light: #f4f4f5;
   --app-media-badge-foreground-dark: #f4f4f5;
-  --app-swatch-border-light: rgb(0 0 0 / 0.45);
-  --app-swatch-border-dark: rgb(255 255 255 / 0.45);
+  --app-swatch-border-light: rgb(24 24 27 / 0.55);
+  --app-swatch-border-dark: rgb(244 244 245 / 0.72);
 
   --app-switch-track-light: #71717a;
   --app-switch-track-dark: #3f3f46;
@@ -468,13 +468,33 @@
   --font-sans: var(--font-sans);
 }
 
-* {
-  border-color: var(--color-border);
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+    min-height: 100dvh;
+  }
 }
 
-body {
-  background-color: var(--color-background);
-  color: var(--color-foreground);
-  font-family: var(--font-sans);
-  min-height: 100dvh;
+@layer components {
+  .filament-swatch {
+    background-clip: padding-box;
+    background-image: radial-gradient(
+      circle at 32% 30%,
+      rgb(255 255 255 / 0.34) 0%,
+      transparent 62%
+    );
+    forced-color-adjust: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .filament-swatch {
+    border-color: CanvasText;
+  }
 }

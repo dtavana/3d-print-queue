@@ -19,6 +19,7 @@ import type { ItemStage, PrintItem } from '@/lib/types'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
 import { Dialog, DialogTitle, SheetContent } from './ui/dialog'
+import { FilamentSwatch } from './FilamentSwatch'
 import { Textarea } from './ui/input'
 
 interface ItemDetailSheetProps {
@@ -386,10 +387,7 @@ export function ItemDetailSheet({
                     className="flex items-center justify-between rounded-lg border border-border bg-muted/50 px-3 py-2 text-xs"
                   >
                     <div className="flex items-center gap-2">
-                      <span
-                        className="h-3 w-3 rounded-full border border-swatch-border"
-                        style={{ backgroundColor: slot.color_hex ?? '#52525b' }}
-                      />
+                      <FilamentSwatch colorHex={slot.color_hex} size="md" />
                       <span className="font-medium text-foreground">{slot.material}</span>
                       {slot.color_hex && (
                         <span className="text-muted-foreground">{slot.color_hex}</span>

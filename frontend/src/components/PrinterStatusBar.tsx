@@ -17,6 +17,7 @@ import { formatAmsEnv, formatMinutes, isAmsHumidityWarning } from '@/lib/ams'
 import type { AmsTray, Printer, PrinterLiveState } from '@/lib/types'
 import { Button } from './ui/button'
 import { Badge } from './ui/badge'
+import { FilamentSwatch } from './FilamentSwatch'
 
 interface PrinterStatusBarProps {
   printers: Printer[]
@@ -180,10 +181,7 @@ export function PrinterStatusBar({ printers, liveStates, onOpenSettings }: Print
                     }`}
                     title={`${tray.slot_label}: ${tray.name || tray.material}${tray.remain_pct !== null ? ` (${tray.remain_pct}%)` : ''}${active ? ' · Active' : ''}`}
                   >
-                    <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-full border border-swatch-border"
-                      style={{ backgroundColor: tray.color_hex ?? '#52525b' }}
-                    />
+                    <FilamentSwatch colorHex={tray.color_hex} size="sm" />
                     <span className={active ? 'text-success-foreground' : 'text-muted-foreground'}>
                       {tray.slot_label.replace(/^AMS\s+/, '')}
                     </span>
@@ -210,10 +208,7 @@ export function PrinterStatusBar({ printers, liveStates, onOpenSettings }: Print
                       }`}
                       title={`External spool: ${live.external_spool.material}${active ? ' · Active' : ''}`}
                     >
-                      <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-full border border-swatch-border"
-                        style={{ backgroundColor: live.external_spool.color_hex ?? '#52525b' }}
-                      />
+                      <FilamentSwatch colorHex={live.external_spool.color_hex} size="sm" />
                       <span
                         className={active ? 'text-success-foreground' : 'text-muted-foreground'}
                       >
