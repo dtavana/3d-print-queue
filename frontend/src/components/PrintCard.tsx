@@ -45,23 +45,23 @@ export function PrintCard({ item, onSelect, compact = false }: PrintCardProps) {
         style={style}
         onClick={() => onSelect(item)}
         className={cn(
-          'flex items-center gap-3 rounded-xl border border-zinc-800/90 bg-zinc-900/70 p-2.5 transition-colors hover:border-zinc-700 hover:bg-zinc-900 cursor-pointer',
+          'flex items-center gap-3 rounded-xl border border-border bg-card p-2.5 transition-colors hover:border-border-strong hover:bg-muted/40 cursor-pointer',
           isDragging && 'opacity-50',
         )}
       >
-        <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950 flex items-center justify-center">
+        <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-border bg-muted flex items-center justify-center">
           {item.thumbnail_url ? (
             <img src={item.thumbnail_url} alt={item.title} className="h-full w-full object-cover" />
           ) : (
-            <Box className="h-5 w-5 text-zinc-600" />
+            <Box className="h-5 w-5 text-subtle-foreground" />
           )}
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="truncate text-sm font-medium text-zinc-100">{item.title}</span>
+            <span className="truncate text-sm font-medium text-foreground">{item.title}</span>
             {item.priority === 'high' && <Badge variant="danger">High</Badge>}
           </div>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span className="capitalize">{item.stage}</span>
             {item.quantity_target > 1 && (
               <span>
@@ -85,7 +85,7 @@ export function PrintCard({ item, onSelect, compact = false }: PrintCardProps) {
             <span
               key={f.id}
               title={f.material}
-              className="h-3 w-3 rounded-full border border-white/20"
+              className="h-3 w-3 rounded-full border border-swatch-border"
               style={{ backgroundColor: f.color_hex ?? '#52525b' }}
             />
           ))}
@@ -100,13 +100,13 @@ export function PrintCard({ item, onSelect, compact = false }: PrintCardProps) {
       ref={setNodeRef}
       style={style}
       className={cn(
-        'group rounded-xl border border-zinc-800/90 bg-zinc-900/75 overflow-hidden transition-all hover:border-zinc-700 hover:bg-zinc-900',
-        isDragging && 'opacity-50 ring-2 ring-emerald-500/50',
+        'group rounded-xl border border-border bg-card overflow-hidden transition-all hover:border-border-strong',
+        isDragging && 'opacity-50 ring-2 ring-primary/50',
       )}
     >
       <div onClick={() => onSelect(item)} className="cursor-pointer">
         {item.thumbnail_url ? (
-          <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-zinc-800/80 bg-zinc-950">
+          <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-border/80 bg-muted">
             <img
               src={item.thumbnail_url}
               alt={item.title}
@@ -119,7 +119,7 @@ export function PrintCard({ item, onSelect, compact = false }: PrintCardProps) {
               </Badge>
             )}
             {item.quantity_target > 1 && (
-              <Badge className="absolute right-2 top-2 bg-zinc-950/85 backdrop-blur-xs">
+              <Badge className="absolute right-2 top-2 border-transparent bg-media-badge text-media-badge-foreground backdrop-blur-xs">
                 {item.quantity_printed}/{item.quantity_target}
               </Badge>
             )}
@@ -133,17 +133,17 @@ export function PrintCard({ item, onSelect, compact = false }: PrintCardProps) {
               {...attributes}
               {...listeners}
               onClick={(e) => e.stopPropagation()}
-              className="mt-0.5 rounded p-0.5 text-zinc-600 hover:bg-zinc-800 hover:text-zinc-300 cursor-grab active:cursor-grabbing shrink-0"
+              className="mt-0.5 rounded p-0.5 text-subtle-foreground hover:bg-secondary hover:text-foreground cursor-grab active:cursor-grabbing shrink-0"
               aria-label="Drag to reorder"
             >
               <GripVertical className="h-3.5 w-3.5" />
             </button>
             <div className="min-w-0 flex-1">
-              <h3 className="line-clamp-2 text-sm font-medium leading-snug text-zinc-100">
+              <h3 className="line-clamp-2 text-sm font-medium leading-snug text-foreground">
                 {item.title}
               </h3>
               {item.notes && (
-                <p className="mt-1 line-clamp-2 text-xs text-zinc-400">{item.notes}</p>
+                <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{item.notes}</p>
               )}
             </div>
           </div>
@@ -186,11 +186,11 @@ export function PrintCard({ item, onSelect, compact = false }: PrintCardProps) {
                 {filamentList.slice(0, 5).map((f) => (
                   <span
                     key={f.id}
-                    className="inline-flex items-center gap-1 rounded bg-zinc-800/80 px-1.5 py-0.5 text-[10px] text-zinc-300"
+                    className="inline-flex items-center gap-1 rounded bg-secondary/70 px-1.5 py-0.5 text-[10px] text-secondary-foreground"
                     title={`${f.material}${f.color_hex ? ` (${f.color_hex})` : ''}`}
                   >
                     <span
-                      className="h-2 w-2 rounded-full border border-white/25"
+                      className="h-2 w-2 rounded-full border border-swatch-border"
                       style={{ backgroundColor: f.color_hex ?? '#52525b' }}
                     />
                     {f.material}
@@ -198,7 +198,7 @@ export function PrintCard({ item, onSelect, compact = false }: PrintCardProps) {
                 ))}
               </div>
               {item.tags.length > 0 && (
-                <span className="truncate text-[10px] text-zinc-500">#{item.tags[0]}</span>
+                <span className="truncate text-[10px] text-muted-foreground">#{item.tags[0]}</span>
               )}
             </div>
           )}

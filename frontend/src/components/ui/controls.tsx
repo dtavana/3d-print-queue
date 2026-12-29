@@ -12,7 +12,7 @@ export function TabsList({
   return (
     <TabsPrimitive.List
       className={cn(
-        'inline-flex h-9 w-full items-center justify-center rounded-lg bg-zinc-900 p-1 text-zinc-400 border border-zinc-800',
+        'inline-flex h-9 w-full items-center justify-center rounded-lg bg-muted p-1 text-muted-foreground border border-border',
         className,
       )}
       {...props}
@@ -27,7 +27,7 @@ export function TabsTrigger({
   return (
     <TabsPrimitive.Trigger
       className={cn(
-        'inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 text-xs font-medium transition-all data-[state=active]:bg-zinc-800 data-[state=active]:text-zinc-100 cursor-pointer',
+        'inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-transparent px-3 py-1 text-xs font-medium transition-all data-[state=active]:border-border data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-xs cursor-pointer',
         className,
       )}
       {...props}
@@ -44,12 +44,12 @@ export function Switch({
   return (
     <SwitchPrimitive.Root
       className={cn(
-        'peer inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-zinc-700 bg-zinc-800 transition-colors data-[state=checked]:bg-emerald-500 data-[state=checked]:border-emerald-500',
+        'peer inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-switch-track bg-switch-track transition-colors data-[state=checked]:bg-primary data-[state=checked]:border-primary',
         className,
       )}
       {...props}
     >
-      <SwitchPrimitive.Thumb className="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-zinc-100 shadow transition-transform data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-zinc-950" />
+      <SwitchPrimitive.Thumb className="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-switch-thumb shadow transition-transform data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-primary-foreground" />
     </SwitchPrimitive.Root>
   )
 }

@@ -4,15 +4,16 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '@/lib/utils'
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 disabled:pointer-events-none disabled:opacity-50 cursor-pointer',
+  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 disabled:pointer-events-none disabled:opacity-50 cursor-pointer',
   {
     variants: {
       variant: {
-        default: 'bg-emerald-500 text-zinc-950 hover:bg-emerald-400',
-        secondary: 'bg-zinc-800 text-zinc-100 hover:bg-zinc-700 border border-zinc-700/70',
-        outline: 'border border-zinc-700 bg-transparent text-zinc-200 hover:bg-zinc-800/70',
-        ghost: 'text-zinc-300 hover:bg-zinc-800/80 hover:text-zinc-100',
-        destructive: 'bg-red-500/15 text-red-300 border border-red-500/30 hover:bg-red-500/25',
+        default: 'bg-primary text-primary-foreground hover:bg-primary-hover',
+        secondary: 'bg-secondary text-foreground hover:bg-secondary-hover border border-border',
+        outline: 'border border-border-strong bg-transparent text-foreground hover:bg-secondary/70',
+        ghost: 'text-secondary-foreground hover:bg-secondary/80 hover:text-foreground',
+        destructive:
+          'bg-danger-surface text-danger-foreground border border-danger-border hover:bg-danger-border/20',
       },
       size: {
         default: 'h-9 px-4 py-2',

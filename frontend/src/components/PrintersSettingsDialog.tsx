@@ -122,12 +122,12 @@ export function PrintersSettingsDialog({
                 return (
                   <div
                     key={p.id}
-                    className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 space-y-2"
+                    className="rounded-xl border border-border bg-muted/60 p-3 space-y-2"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="text-sm font-medium text-zinc-100">{p.name}</span>
+                          <span className="text-sm font-medium text-foreground">{p.name}</span>
                           <Badge variant="outline">{p.model}</Badge>
                           {live?.online ? (
                             <Badge variant="success">
@@ -139,7 +139,7 @@ export function PrintersSettingsDialog({
                             </Badge>
                           )}
                         </div>
-                        <p className="mt-0.5 text-xs text-zinc-500">
+                        <p className="mt-0.5 text-xs text-muted-foreground">
                           {p.lan_ip} · Serial {p.serial} · Access Code{' '}
                           {p.has_access_code ? 'saved' : 'missing'}
                         </p>
@@ -157,7 +157,7 @@ export function PrintersSettingsDialog({
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="h-8 w-8 text-zinc-400 hover:text-red-400"
+                          className="h-8 w-8 text-muted-foreground hover:text-danger-text"
                           onClick={() => handleDelete(p.id)}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -168,8 +168,8 @@ export function PrintersSettingsDialog({
                       <div
                         className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs ${
                           result.ok
-                            ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/25'
-                            : 'bg-red-500/10 text-red-300 border border-red-500/25'
+                            ? 'bg-success-surface text-success-foreground border border-success-border'
+                            : 'bg-danger-surface text-danger-foreground border border-danger-border'
                         }`}
                       >
                         {result.ok && <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />}
@@ -184,9 +184,9 @@ export function PrintersSettingsDialog({
 
           <form
             onSubmit={handleAdd}
-            className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/40 p-4"
+            className="space-y-3 rounded-xl border border-border bg-muted/40 p-4"
           >
-            <h3 className="text-sm font-medium text-zinc-200">Add Printer</h3>
+            <h3 className="text-sm font-medium text-foreground">Add Printer</h3>
             <div className="grid grid-cols-2 gap-2">
               <Input
                 placeholder="Name (e.g. Desk P2S)"
@@ -198,7 +198,7 @@ export function PrintersSettingsDialog({
                 aria-label="Printer model"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
-                className="flex h-9 w-full rounded-lg border border-zinc-800 bg-zinc-900/90 px-3 py-1 text-sm text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 disabled:cursor-not-allowed disabled:opacity-50"
+                className="flex h-9 w-full rounded-lg border border-border-strong bg-card px-3 py-1 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {PRINTER_MODELS.map((m) => (
                   <option key={m.id} value={m.id}>
@@ -229,38 +229,39 @@ export function PrintersSettingsDialog({
               onChange={(e) => setAccessCode(e.target.value)}
               required
             />
-            <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/50">
+            <div className="rounded-lg border border-border/80 bg-card/80">
               <button
                 type="button"
                 onClick={() => setShowHints((prev) => !prev)}
-                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-zinc-300 hover:text-zinc-100 cursor-pointer"
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-secondary-foreground hover:text-foreground cursor-pointer"
                 aria-expanded={showHints}
               >
                 <span className="inline-flex items-center gap-1.5">
-                  <HelpCircle className="h-3.5 w-3.5 text-zinc-400" />
+                  <HelpCircle className="h-3.5 w-3.5 text-muted-foreground" />
                   Setup paths ({selectedModel.label})
                 </span>
                 {showHints ? (
-                  <ChevronDown className="h-3.5 w-3.5 text-zinc-500" />
+                  <ChevronDown className="h-3.5 w-3.5 text-subtle-foreground" />
                 ) : (
-                  <ChevronRight className="h-3.5 w-3.5 text-zinc-500" />
+                  <ChevronRight className="h-3.5 w-3.5 text-subtle-foreground" />
                 )}
               </button>
               {showHints && (
-                <div className="space-y-1.5 border-t border-zinc-800/80 px-3 py-2.5 text-xs text-zinc-400">
+                <div className="space-y-1.5 border-t border-border/80 px-3 py-2.5 text-xs text-muted-foreground">
                   <p>
-                    <span className="font-medium text-zinc-200">LAN IP:</span> {selectedModel.lanIp}
+                    <span className="font-medium text-foreground">LAN IP:</span>{' '}
+                    {selectedModel.lanIp}
                   </p>
                   <p>
-                    <span className="font-medium text-zinc-200">Access Code:</span>{' '}
+                    <span className="font-medium text-foreground">Access Code:</span>{' '}
                     {selectedModel.accessCode}
                   </p>
                   <p>
-                    <span className="font-medium text-zinc-200">Serial Number:</span>{' '}
+                    <span className="font-medium text-foreground">Serial Number:</span>{' '}
                     {selectedModel.serial}
                   </p>
                   {selectedModel.note && (
-                    <p className="rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-1.5 text-amber-200">
+                    <p className="rounded-md border border-warning-border bg-warning-surface px-2 py-1.5 text-warning-foreground">
                       {selectedModel.note}
                     </p>
                   )}
@@ -269,7 +270,7 @@ export function PrintersSettingsDialog({
                       href={selectedModel.wikiUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 hover:underline"
+                      className="inline-flex items-center gap-1 text-primary-text hover:underline"
                     >
                       {selectedModel.label === 'Other'
                         ? 'LAN Mode Wiki'
@@ -280,7 +281,7 @@ export function PrintersSettingsDialog({
                       href={selectedModel.serialWikiUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 hover:underline"
+                      className="inline-flex items-center gap-1 text-primary-text hover:underline"
                     >
                       Find Serial Number
                       <ExternalLink className="h-3 w-3" />
@@ -290,7 +291,7 @@ export function PrintersSettingsDialog({
                         href={selectedModel.lanWikiUrl}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 hover:underline"
+                        className="inline-flex items-center gap-1 text-primary-text hover:underline"
                       >
                         LAN Only Guide
                         <ExternalLink className="h-3 w-3" />
@@ -300,7 +301,7 @@ export function PrintersSettingsDialog({
                 </div>
               )}
             </div>
-            {error && <p className="text-xs text-red-300">{error}</p>}
+            {error && <p className="text-xs text-danger-foreground">{error}</p>}
             <div className="flex justify-end">
               <Button type="submit" size="sm" disabled={saving}>
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}

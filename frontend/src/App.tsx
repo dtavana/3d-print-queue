@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { BookOpen, Box, LayoutGrid, List, Plus, Search, Sparkles } from 'lucide-react'
 import { api, useLiveEvents } from './lib/api'
 import { filterItems, parseShareParams, STAGES } from './lib/ams'
+import { useTheme } from './lib/theme'
 import type { ItemStage, PrintItem, Printer, PrinterLiveState } from './lib/types'
 import { PrinterStatusBar } from './components/PrinterStatusBar'
 import { QueueBoard } from './components/QueueBoard'
@@ -10,11 +11,13 @@ import { QuickCaptureDialog } from './components/QuickCaptureDialog'
 import { ItemDetailSheet } from './components/ItemDetailSheet'
 import { PrintersSettingsDialog } from './components/PrintersSettingsDialog'
 import { DocsDialog } from './components/DocsDialog'
+import { ThemeToggle } from './components/ThemeToggle'
 import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
 import { Switch } from './components/ui/controls'
 
 export default function App() {
+  const { preference, systemTheme, setPreference } = useTheme()
   const [items, setItems] = useState<PrintItem[]>([])
   const [printers, setPrinters] = useState<Printer[]>([])
   const [liveStates, setLiveStates] = useState<Record<string, PrinterLiveState>>({})
@@ -148,33 +151,33 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-dvh bg-zinc-950 text-zinc-100 pb-20 sm:pb-8">
+    <div className="min-h-dvh bg-background text-foreground pb-20 sm:pb-8">
       {/* Top Navbar */}
-      <header className="sticky top-0 z-30 border-b border-zinc-800/90 bg-zinc-950/90 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-border/90 bg-header/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/15 border border-emerald-500/30">
-              <Box className="h-5 w-5 text-emerald-400" />
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-success-surface border border-success-border">
+              <Box className="h-5 w-5 text-primary-text" />
             </div>
             <div>
-              <h1 className="text-base font-semibold tracking-tight text-zinc-100 leading-none">
+              <h1 className="text-base font-semibold tracking-tight text-foreground leading-none">
                 PrintQueue
               </h1>
-              <p className="mt-0.5 text-[11px] text-zinc-500">
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
                 {items.length} queued · {items.filter((i) => i.stage === 'ready').length} ready
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="hidden sm:flex items-center rounded-lg border border-zinc-800 bg-zinc-900 p-0.5">
+            <div className="hidden sm:flex items-center rounded-lg border border-border bg-muted p-0.5">
               <button
                 type="button"
                 onClick={() => setViewMode('board')}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
                   viewMode === 'board'
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200'
+                    ? 'border-border bg-card text-foreground shadow-xs'
+                    : 'border-transparent text-muted-foreground hover:text-foreground'
                 }`}
               >
                 <LayoutGrid className="h-3.5 w-3.5" /> Board
@@ -182,15 +185,21 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setViewMode('list')}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
                   viewMode === 'list'
-                    ? 'bg-zinc-800 text-zinc-100'
-                    : 'text-zinc-400 hover:text-zinc-200'
+                    ? 'border-border bg-card text-foreground shadow-xs'
+                    : 'border-transparent text-muted-foreground hover:text-foreground'
                 }`}
               >
                 <List className="h-3.5 w-3.5" /> List
               </button>
             </div>
+
+            <ThemeToggle
+              preference={preference}
+              systemTheme={systemTheme}
+              onChange={setPreference}
+            />
 
             <Button
               variant="ghost"
@@ -223,7 +232,7 @@ export default function App() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-1 flex-wrap items-center gap-2 min-w-[240px]">
             <div className="relative flex-1 max-w-sm">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle-foreground" />
               <Input
                 placeholder="Search prints, materials, tags..."
                 value={query}
@@ -236,7 +245,7 @@ export default function App() {
               <select
                 value={stageFilter}
                 onChange={(e) => setStageFilter(e.target.value as ItemStage | 'all')}
-                className="h-9 rounded-lg border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-200"
+                className="h-9 rounded-lg border border-border-strong bg-muted px-3 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
               >
                 <option value="all">All stages</option>
                 {STAGES.map((s) => (
@@ -256,8 +265,8 @@ export default function App() {
                     onClick={() => setTagFilter((prev) => (prev === tag ? null : tag))}
                     className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                       tagFilter === tag
-                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                        : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                        ? 'border-success-border bg-success-surface text-success-foreground'
+                        : 'border-border bg-card text-muted-foreground hover:border-border-strong hover:text-foreground'
                     }`}
                   >
                     #{tag}
@@ -267,15 +276,15 @@ export default function App() {
             )}
           </div>
 
-          <label className="inline-flex items-center gap-2.5 rounded-full border border-zinc-800 bg-zinc-900/70 px-3 py-1.5 text-xs font-medium text-zinc-300 cursor-pointer">
-            <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+          <label className="inline-flex items-center gap-2.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium text-secondary-foreground cursor-pointer">
+            <Sparkles className="h-3.5 w-3.5 text-primary-text" />
             <span>AMS Ready Now</span>
             <Switch checked={amsReadyOnly} onCheckedChange={setAmsReadyOnly} />
           </label>
         </div>
 
         {loadError && (
-          <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300">
+          <div className="rounded-xl border border-danger-border bg-danger-surface p-4 text-sm text-danger-foreground">
             {loadError}
           </div>
         )}
@@ -285,17 +294,17 @@ export default function App() {
             {[1, 2, 3, 4].map((i) => (
               <div
                 key={i}
-                className="h-64 animate-pulse rounded-2xl border border-zinc-800 bg-zinc-900/50"
+                className="h-64 animate-pulse rounded-2xl border border-border bg-column"
               />
             ))}
           </div>
         ) : items.length === 0 ? (
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/30 px-6 py-20 text-center">
-            <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-zinc-800 bg-zinc-900">
-              <Box className="h-7 w-7 text-emerald-400" />
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-column/60 px-6 py-20 text-center">
+            <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-border bg-card">
+              <Box className="h-7 w-7 text-primary-text" />
             </div>
-            <h2 className="text-lg font-semibold text-zinc-100">Queue empty</h2>
-            <p className="mt-1 max-w-md text-sm text-zinc-400">
+            <h2 className="text-lg font-semibold text-foreground">Queue empty</h2>
+            <p className="mt-1 max-w-md text-sm text-muted-foreground">
               Add an idea, model URL, or .3mf/.stl/.step.
             </p>
             <Button className="mt-5" onClick={() => setCaptureOpen(true)}>
@@ -326,7 +335,7 @@ export default function App() {
       <button
         type="button"
         onClick={() => setCaptureOpen(true)}
-        className="fixed bottom-5 right-5 z-40 flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500 text-zinc-950 shadow-xl shadow-emerald-500/20 sm:hidden active:scale-95 transition-transform cursor-pointer"
+        className="fixed bottom-5 right-5 z-40 flex h-14 w-14 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-xl shadow-primary/20 sm:hidden active:scale-95 transition-transform cursor-pointer"
         aria-label="Add Print"
       >
         <Plus className="h-6 w-6" />
