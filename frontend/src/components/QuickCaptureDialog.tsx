@@ -103,7 +103,7 @@ export function QuickCaptureDialog({
         : preview?.title || '')
 
     if (!effectiveTitle) {
-      setError('Give your print a short title.')
+      setError('Title required.')
       return
     }
 
@@ -143,9 +143,7 @@ export function QuickCaptureDialog({
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Queue a Print</DialogTitle>
-          <DialogDescription>
-            Capture a quick idea, paste a model link, or drop a .3mf/.stl/.step file.
-          </DialogDescription>
+          <DialogDescription>Idea, model URL, or .3mf/.stl/.step.</DialogDescription>
         </DialogHeader>
 
         <Tabs value={tab} onValueChange={(v) => setTab(v as 'idea' | 'link' | 'file')}>
@@ -203,7 +201,7 @@ export function QuickCaptureDialog({
                     : 'Drop or click to choose .3mf, .stl, or .step'}
                 </span>
                 <span className="mt-1 text-xs text-zinc-500">
-                  .3mf files auto-extract thumbnails, plates, filaments & print time
+                  .3mf extracts thumbnails, plates, filaments, time
                 </span>
                 <input
                   type="file"
@@ -247,7 +245,7 @@ export function QuickCaptureDialog({
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-400">Notes</label>
                 <Textarea
-                  placeholder="Why you want it, dimensions, support notes..."
+                  placeholder="Dimensions, infill, support notes"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                 />

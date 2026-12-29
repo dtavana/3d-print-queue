@@ -35,7 +35,7 @@ const PRINTER_GUIDES: PrinterModelGuide[] = [
     lanIp: 'Settings → LAN Only (or Network)',
     accessCode: 'Settings → LAN Only (8-char code)',
     serial: 'Settings → Device (Device & Serial Number)',
-    note: 'If the Access Code appears blank, toggle LAN Only ON briefly to reveal and copy it, then toggle LAN Only back OFF so Bambu Cloud & Handy remain active.',
+    note: 'Blank code? Toggle LAN Only ON, copy, toggle OFF. Cloud & Handy stay active.',
   },
   {
     model: 'P1S / P1P',
@@ -43,7 +43,7 @@ const PRINTER_GUIDES: PrinterModelGuide[] = [
     lanIp: 'Settings → WLAN',
     accessCode: 'Settings → WLAN → LAN Only Mode',
     serial: 'Settings → Device Info (or sticker inside upper-right corner)',
-    note: 'You can leave LAN Only Mode OFF after reading the 8-character Access Code.',
+    note: 'Leave LAN Only Mode OFF after copying the 8-character code.',
   },
   {
     model: 'X1C / X1E / X2D / X3C',
@@ -77,10 +77,7 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
             <BookOpen className="h-5 w-5 text-emerald-400" />
             <span>PrintQueue Guide</span>
           </DialogTitle>
-          <DialogDescription>
-            Quick setup reference for connecting Bambu Lab printers, Bambu Studio handoff, AMS
-            matching, and mobile capture.
-          </DialogDescription>
+          <DialogDescription>Setup, Studio handoff, AMS matching, PWA capture.</DialogDescription>
         </DialogHeader>
 
         <Tabs defaultValue="printer-setup" className="space-y-4">
@@ -104,14 +101,13 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
             <div className="flex items-start gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
               <div className="space-y-1 text-xs leading-relaxed text-emerald-100/90">
-                <p className="font-semibold text-emerald-300">LAN-only mode is NOT required</p>
+                <p className="font-semibold text-emerald-300">LAN-only mode not required</p>
                 <p className="text-zinc-300">
-                  PrintQueue connects over local read-only MQTT (TLS port{' '}
+                  Connects over read-only local MQTT (
                   <code className="rounded bg-zinc-900 px-1 py-0.5 text-[11px] text-emerald-300">
-                    8883
+                    :8883
                   </code>
-                  ). Keep <strong>Bambu Cloud</strong> and the <strong>Bambu Handy</strong> app
-                  enabled — your LAN Access Code is stored write-only and never echoed back.
+                  ). Bambu Cloud and Handy stay active — Access Code is write-only.
                 </p>
               </div>
             </div>
@@ -156,10 +152,8 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
 
             <div className="rounded-xl border border-zinc-800 bg-zinc-900/30 p-3 text-xs text-zinc-400 space-y-2">
               <p>
-                <strong className="text-zinc-200">Tip:</strong> You can also copy your Serial Number
-                from <strong className="text-zinc-200">Bambu Handy</strong> (Settings → Firmware
-                Version) or <strong className="text-zinc-200">Bambu Studio</strong> (Device →
-                Update).
+                Serial also in <strong className="text-zinc-200">Handy</strong> (Settings → Firmware
+                Version) or <strong className="text-zinc-200">Studio</strong> (Device → Update).
               </p>
               <div className="flex flex-wrap gap-3 pt-0.5">
                 <a
@@ -189,37 +183,23 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
             <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3.5 space-y-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
                 <Download className="h-4 w-4 text-emerald-400" />
-                <span>One-Click Bambu Studio Handoff</span>
+                <span>Open in Bambu Studio</span>
               </div>
               <p className="text-xs leading-relaxed text-zinc-300">
-                Clicking <strong>Open in Bambu Studio</strong> signs a temporary{' '}
-                <strong>15-minute HMAC-SHA256 URL</strong> under{' '}
-                <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px] text-zinc-200">
-                  /api/public/files/*
-                </code>{' '}
-                and opens it via{' '}
-                <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px] text-zinc-200">
-                  bambustudio://open?file=…
-                </code>
-                .
+                Sends your <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px]">.3mf</code>{' '}
+                straight to Bambu Studio via a 15-minute temporary link.
               </p>
               <ul className="list-disc space-y-1 pl-4 text-xs text-zinc-400">
                 <li>
-                  <strong className="text-zinc-200">Pangolin bypass (optional):</strong> Allow
-                  unauthenticated access to{' '}
+                  Browser blocked the app link? Use <strong>Download</strong> and open the file
+                  manually.
+                </li>
+                <li>
+                  Self-hosting behind an auth proxy? Allow{' '}
                   <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px] text-zinc-300">
                     /api/public/files/*
                   </code>{' '}
-                  so Bambu Studio can fetch the{' '}
-                  <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px] text-zinc-300">
-                    .3mf
-                  </code>{' '}
-                  directly while still protected by expiring HMAC signatures.
-                </li>
-                <li>
-                  <strong className="text-zinc-200">Download fallback:</strong> If your browser
-                  blocks custom protocol links or your proxy requires session auth, use the{' '}
-                  <strong>Download</strong> button next to it.
+                  so Studio can fetch the link directly.
                 </li>
               </ul>
             </div>
@@ -227,36 +207,20 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
             <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3.5 space-y-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
                 <Layers className="h-4 w-4 text-sky-400" />
-                <span>.3mf Plate & Filament Extraction</span>
+                <span>.3mf Auto-Import</span>
               </div>
               <p className="text-xs leading-relaxed text-zinc-300">
-                Uploading a{' '}
-                <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px]">.3mf</code>{' '}
-                automatically extracts plate thumbnails, estimated print times, and filament
-                requirements for both:
+                Upload a <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px]">.3mf</code>{' '}
+                (sliced or unsliced) to pull thumbnails, plates, colors, and print time.
               </p>
               <ul className="list-disc space-y-1 pl-4 text-xs text-zinc-400">
                 <li>
-                  <strong className="text-zinc-200">Sliced files:</strong> Reads embedded{' '}
-                  <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px] text-zinc-300">
-                    Metadata/slice_info.config
-                  </code>{' '}
-                  and detects{' '}
-                  <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px] text-zinc-300">
-                    Metadata/plate_*.gcode
-                  </code>{' '}
-                  for accurate per-plate durations and weights.
+                  <strong className="text-zinc-200">Sliced .3mf:</strong> Includes per-plate print
+                  time and filament weight.
                 </li>
                 <li>
-                  <strong className="text-zinc-200">Unsliced Prepare files:</strong> Falls back to{' '}
-                  <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px] text-zinc-300">
-                    Metadata/model_settings.config
-                  </code>{' '}
-                  and{' '}
-                  <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px] text-zinc-300">
-                    project_settings.config
-                  </code>{' '}
-                  so you can inspect plates and colors before slicing.
+                  <strong className="text-zinc-200">Unsliced .3mf:</strong> Shows plates, previews,
+                  and assigned colors before slicing.
                 </li>
               </ul>
             </div>
@@ -264,33 +228,29 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
             <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3.5 space-y-2.5">
               <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
                 <Sparkles className="h-4 w-4 text-emerald-400" />
-                <span>CIELAB ΔE AMS Color Matching</span>
+                <span>AMS Filament Matching</span>
               </div>
               <p className="text-xs leading-relaxed text-zinc-300">
-                Required filaments are normalized by material family (e.g.{' '}
-                <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px]">PLA Basic</code> →{' '}
-                <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px]">PLA</code>) and
-                compared against live AMS trays and the external spool using perceptual{' '}
-                <strong>CIELAB ΔE76</strong> color distance (stripping Bambu&apos;s alpha channel).
-                Colors within <strong>ΔE ≤ 18</strong> count as an exact match.
+                Compares each print&apos;s required material and color against loaded AMS trays and
+                the external spool.
               </p>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5 space-y-1.5">
                   <Badge variant="success">Ready</Badge>
                   <p className="text-[11px] leading-relaxed text-zinc-400">
-                    Every required material and close color (ΔE ≤ 18) is loaded now.
+                    Required material and matching color are loaded.
                   </p>
                 </div>
                 <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5 space-y-1.5">
                   <Badge variant="info">Material Ready</Badge>
                   <p className="text-[11px] leading-relaxed text-zinc-400">
-                    Matching materials are loaded, but one or more colors differ.
+                    Material is loaded, different color.
                   </p>
                 </div>
                 <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5 space-y-1.5">
                   <Badge variant="warning">Swap Needed</Badge>
                   <p className="text-[11px] leading-relaxed text-zinc-400">
-                    At least one required material is not currently loaded.
+                    Required material isn&apos;t loaded.
                   </p>
                 </div>
               </div>
@@ -343,18 +303,12 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
                 <span>Share Links via /share Web Share Target</span>
               </div>
               <p className="text-xs leading-relaxed text-zinc-300">
-                On Android, the installed PWA registers{' '}
+                Android PWA registers{' '}
                 <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px] text-zinc-200">
                   /share
                 </code>{' '}
-                as a Web Share Target. Share any model link from <strong>MakerWorld</strong>,{' '}
-                <strong>Printables</strong>, or <strong>Thingiverse</strong> straight to{' '}
-                <strong>PrintQueue</strong> and Quick Capture opens pre-filled with the URL, title,
-                and notes.
-              </p>
-              <p className="text-[11px] text-zinc-400">
-                On iOS Safari, Home Screen apps do not expose Web Share Target — copy the link and
-                tap the floating <strong>+</strong> button to paste it into Quick Capture.
+                for MakerWorld, Printables, and Thingiverse links — Quick Capture opens pre-filled.
+                iOS Safari lacks Share Target; copy the link and tap <strong>+</strong>.
               </p>
             </div>
 
@@ -366,7 +320,7 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
                   <kbd className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 font-mono text-[11px] text-zinc-200">
                     N
                   </kbd>{' '}
-                  anywhere outside an input field to open Quick Capture.
+                  anywhere outside an input to open Quick Capture.
                 </span>
               </div>
             </div>

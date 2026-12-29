@@ -58,7 +58,7 @@ function StageColumn({
         <div className="flex flex-1 flex-col gap-2.5">
           {items.length === 0 ? (
             <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-zinc-800/80 p-6 text-center text-xs text-zinc-600">
-              Drop prints here
+              Empty
             </div>
           ) : (
             items.map((item) => <PrintCard key={item.id} item={item} onSelect={onSelect} />)

@@ -294,13 +294,12 @@ export default function App() {
             <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-zinc-800 bg-zinc-900">
               <Box className="h-7 w-7 text-emerald-400" />
             </div>
-            <h2 className="text-lg font-semibold text-zinc-100">Your print queue is empty</h2>
+            <h2 className="text-lg font-semibold text-zinc-100">Queue empty</h2>
             <p className="mt-1 max-w-md text-sm text-zinc-400">
-              Capture an idea before you forget it, paste a MakerWorld/Printables link, or upload a
-              .3mf file to inspect plates and match against your P2S AMS.
+              Add an idea, model URL, or .3mf/.stl/.step.
             </p>
             <Button className="mt-5" onClick={() => setCaptureOpen(true)}>
-              <Plus className="h-4 w-4" /> Add your first print
+              <Plus className="h-4 w-4" /> Add print
             </Button>
           </div>
         ) : viewMode === 'board' ? (
