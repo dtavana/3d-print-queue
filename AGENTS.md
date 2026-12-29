@@ -116,7 +116,7 @@ This repository uses **Jujutsu (`jj`)** colocated with Git. Always pass `--no-pa
 
 ## 6. Autonomous Issue-to-PR Workflow
 
-Autonomous agents follow the reusable `issue-teamwork` skill in `dtavana/haki` (`skills/issue-teamwork/SKILL.md`), executed continuously by `scripts/issue-teamwork-daemon.sh` on the devpod using four GitHub labels:
+Autonomous agents follow the reusable `issue-teamwork` skill in `dtavana/haki` (`skills/issue-teamwork/SKILL.md`), executed continuously by the supervised `issue-teamwork` service (`devpod-issue-teamwork`) on the devpod using four GitHub labels:
 
 | Label | Meaning |
 | :--- | :--- |
