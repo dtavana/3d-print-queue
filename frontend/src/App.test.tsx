@@ -276,6 +276,62 @@ describe('queueSync helpers', () => {
     expect(overlaid[1]).toBe(items[1])
     expect(items[0].stage).toBe('ready')
   })
+
+  it('overlays optional updated_at and completed_at when present and leaves completed_at untouched when omitted', () => {
+    const items = [
+      makeItem({
+        id: 'to-done',
+        title: 'Moving To Done',
+        stage: 'ready',
+        updated_at: '2026-01-01T00:00:00Z',
+        completed_at: null,
+      }),
+      makeItem({
+        id: 'to-printing',
+        title: 'Moving To Printing',
+        stage: 'done',
+        updated_at: '2026-01-01T00:00:00Z',
+        completed_at: '2026-01-02T12:00:00Z',
+      }),
+    ]
+    const pending = new Map<string, PendingMove>([
+      [
+        'to-done',
+        {
+          stage: 'done',
+          position: 1000,
+          seq: 1,
+          updated_at: '2026-12-29T22:00:00Z',
+          completed_at: '2026-12-29T22:00:00Z',
+        },
+      ],
+      [
+        'to-printing',
+        {
+          stage: 'printing',
+          position: 1000,
+          seq: 2,
+          updated_at: '2026-12-29T22:05:00Z',
+        },
+      ],
+    ])
+
+    const overlaid = applyPendingMoves(items, pending)
+    expect(overlaid[0]).toMatchObject({
+      id: 'to-done',
+      stage: 'done',
+      position: 1000,
+      updated_at: '2026-12-29T22:00:00Z',
+      completed_at: '2026-12-29T22:00:00Z',
+    })
+    expect(overlaid[1]).toMatchObject({
+      id: 'to-printing',
+      stage: 'printing',
+      position: 1000,
+      updated_at: '2026-12-29T22:05:00Z',
+      completed_at: '2026-01-02T12:00:00Z',
+    })
+  })
 })
 
 describe('App SSE refresh and optimistic move handling', () => {
@@ -285,6 +341,7 @@ describe('App SSE refresh and optimistic move handling', () => {
   const mockReorderItem = vi.mocked(api.reorderItem)
 
   beforeEach(() => {
+    window.localStorage.clear()
     latestOnMoveItem = null
     MockEventSource.instances = []
     vi.stubGlobal('EventSource', MockEventSource)
@@ -474,6 +531,93 @@ describe('App SSE refresh and optimistic move handling', () => {
     })
     expect(getColumnCount(container, 'done')).toBe(1)
     expect(getColumnCount(container, 'ready')).toBe(0)
+  })
+
+  it('keeps newly moved item visible at top of truncated Done column during mid-flight stale SSE refresh', async () => {
+    const baseMs = Date.now()
+    const doneItems = Array.from({ length: 5 }, (_, idx) => {
+      const ts = new Date(baseMs - (idx + 1) * 60_000).toISOString()
+      return makeItem({
+        id: `done-${idx + 1}`,
+        title: `Completed Print ${idx + 1}`,
+        stage: 'done',
+        position: (idx + 1) * 1000,
+        updated_at: ts,
+        completed_at: ts,
+      })
+    })
+    const readyItem = makeItem({ id: 'ready-1', title: 'Newly Finished Part', stage: 'ready' })
+    const initialItems = [readyItem, ...doneItems]
+
+    const staleRefresh = deferred<PrintItem[]>()
+    const reorderReq = deferred<{ ok: boolean }>()
+
+    mockListItems
+      .mockResolvedValueOnce(initialItems)
+      .mockImplementationOnce(() => staleRefresh.promise)
+      .mockResolvedValueOnce([
+        {
+          ...readyItem,
+          stage: 'done',
+          position: 1000,
+          updated_at: new Date(baseMs + 1000).toISOString(),
+          completed_at: new Date(baseMs + 1000).toISOString(),
+        },
+        ...doneItems,
+      ])
+    mockListPrinters.mockResolvedValue([makePrinter()])
+    mockReorderItem.mockImplementationOnce(() => reorderReq.promise)
+
+    const { container } = render(<App />)
+
+    await waitFor(() => expect(getColumnCount(container, 'ready')).toBe(1))
+    expect(getColumnCount(container, 'done')).toBe(5)
+
+    const es = MockEventSource.instances[0]
+
+    // 1. Trigger in-flight SSE refresh that will resolve with stale stages
+    act(() => {
+      es.emit('queue_updated', { type: 'queue_updated', reason: 'background' })
+    })
+    expect(mockListItems).toHaveBeenCalledTimes(2)
+
+    // 2. Move ready item to Done while stale refresh & reorder are pending
+    act(() => {
+      latestOnMoveItem!('ready-1', 'done', 1000)
+    })
+
+    const doneCol = container.querySelector('[data-stage="done"]') as HTMLElement
+    expect(getColumnCount(container, 'done')).toBe(6)
+    expect(getColumnCount(container, 'ready')).toBe(0)
+    expect(within(doneCol).getByText('Newly Finished Part')).toBeTruthy()
+    expect(within(doneCol).queryByText('Completed Print 5')).toBeNull()
+    expect(within(doneCol).getByRole('button', { name: 'Show 1 more' })).toBeTruthy()
+
+    // 3. Stale SSE refresh resolves mid-flight: item must stay at top of Done above fold
+    await act(async () => {
+      staleRefresh.resolve(initialItems)
+      await staleRefresh.promise
+    })
+
+    expect(getColumnCount(container, 'done')).toBe(6)
+    expect(getColumnCount(container, 'ready')).toBe(0)
+    expect(within(doneCol).getByText('Newly Finished Part')).toBeTruthy()
+    expect(within(doneCol).queryByText('Completed Print 5')).toBeNull()
+    expect(within(doneCol).getByRole('button', { name: 'Show 1 more' })).toBeTruthy()
+    const renderedTitles = Array.from(doneCol.querySelectorAll('h3')).map((el) => el.textContent)
+    expect(renderedTitles[0]).toBe('Newly Finished Part')
+
+    // 4. Authoritative reorder resolves & follow-up SSE refresh confirms state
+    await act(async () => {
+      reorderReq.resolve({ ok: true })
+      await reorderReq.promise
+    })
+    act(() => {
+      es.emit('queue_updated', { type: 'queue_updated', reason: 'item_reordered' })
+    })
+    await waitFor(() => expect(mockListItems).toHaveBeenCalledTimes(3))
+    expect(getColumnCount(container, 'done')).toBe(6)
+    expect(within(doneCol).getByText('Newly Finished Part')).toBeTruthy()
   })
 })
 

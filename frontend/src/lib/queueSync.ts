@@ -4,6 +4,8 @@ export interface PendingMove {
   stage: ItemStage
   position: number
   seq: number
+  updated_at?: string
+  completed_at?: string
 }
 
 function normalizeTray(tray: AmsTray) {
@@ -34,6 +36,12 @@ export function applyPendingMoves(
   return items.map((item) => {
     const move = pendingMoves.get(item.id)
     if (!move) return item
-    return { ...item, stage: move.stage, position: move.position }
+    return {
+      ...item,
+      stage: move.stage,
+      position: move.position,
+      ...(move.updated_at !== undefined ? { updated_at: move.updated_at } : {}),
+      ...(move.completed_at !== undefined ? { completed_at: move.completed_at } : {}),
+    }
   })
 }

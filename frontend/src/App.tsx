@@ -155,9 +155,27 @@ export default function App() {
 
   const handleMoveItem = async (itemId: string, newStage: ItemStage, newPosition: number) => {
     const seq = ++moveSeqRef.current
-    pendingMovesRef.current.set(itemId, { stage: newStage, position: newPosition, seq })
+    const now = new Date().toISOString()
+    const pendingMove: PendingMove = {
+      stage: newStage,
+      position: newPosition,
+      seq,
+      updated_at: now,
+      ...(newStage === 'done' ? { completed_at: now } : {}),
+    }
+    pendingMovesRef.current.set(itemId, pendingMove)
     setItems((prev) =>
-      prev.map((i) => (i.id === itemId ? { ...i, stage: newStage, position: newPosition } : i)),
+      prev.map((i) =>
+        i.id === itemId
+          ? {
+              ...i,
+              stage: newStage,
+              position: newPosition,
+              updated_at: now,
+              completed_at: newStage === 'done' ? now : i.completed_at,
+            }
+          : i,
+      ),
     )
     try {
       await api.reorderItem(itemId, newStage, newPosition)
