@@ -116,14 +116,22 @@ This repository uses **Jujutsu (`jj`)** colocated with Git. Always pass `--no-pa
 
 ## 6. Autonomous Issue-to-PR Workflow
 
-Autonomous agents follow the reusable `issue-teamwork` skill in `dtavana/haki` (`skills/issue-teamwork/SKILL.md`) using four GitHub labels:
+Autonomous agents follow the reusable `issue-teamwork` skill in `dtavana/haki` (`skills/issue-teamwork/SKILL.md`), executed continuously by `scripts/issue-teamwork-daemon.sh` on the devpod using four GitHub labels:
 
 | Label | Meaning |
 | :--- | :--- |
 | `agent-ready` | Issue is scoped and ready for autonomous agent pickup |
 | `in-progress` | Agent has claimed the issue and is actively implementing it |
-| `needs-clarification` | Agent posted open questions on the issue; re-add `agent-ready` once answered |
+| `needs-clarification` | Agent posted open questions or blockers on the issue; re-add `agent-ready` once answered |
 | `in-review` | Linked PR is open and awaiting human review |
+
+### Tiered Multi-Subagent Pipeline
+
+1. **Triage & Architect (`pro`, read-only):** Reads the issue, comments, and codebase; either writes numbered questions (triggering `agent-ready` → `needs-clarification`) or produces an Implementation Brief with exact contracts, tests, and required UI screenshot states.
+2. **Implementer (`flash`, isolated workspace from `main@origin`):** Implements strictly from the brief, adds tests, and runs all applicable Section 2 quality gates.
+3. **Visual QA / Screenshotter (`flash`, when `frontend/**` changes):** Captures mocked Playwright PNGs using placeholder data only for every UI state in the brief.
+4. **Verifier & Red-Teamer (`pro`, read-only):** Adversarially reviews the diff, security/edge cases, test integrity, and every captured PNG. Returns `PASS` or numbered blocking defects.
+5. **Fix Loop & Shipper (`flash` r1–r2 → `pro` r3):** Fixes defects and re-verifies (max 3 rounds; otherwise posts blocker + swaps to `needs-clarification`). On `PASS`, uploads PNGs to `pr-assets`, pushes `issue-<num>-<slug>`, opens a PR with `Closes #<num>`, watches CI, and swaps `in-progress` → `in-review`.
 
 ### Rules
 
