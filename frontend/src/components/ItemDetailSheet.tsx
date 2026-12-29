@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatAmsBadgeLabel, formatBytes, formatDuration, STAGES } from '@/lib/ams'
+import { selectStudioUrl } from '@/lib/studio'
 import type { ItemStage, PrintItem } from '@/lib/types'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
@@ -52,7 +53,7 @@ export function ItemDetailSheet({
     setStudioStatus(null)
     try {
       const link = await api.createStudioLink(item.id)
-      window.location.href = link.studio_url
+      window.location.href = selectStudioUrl(link)
       setStudioStatus('Sent to Bambu Studio. Blocked? Use Download.')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not build Bambu Studio link')

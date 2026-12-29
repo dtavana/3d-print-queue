@@ -359,6 +359,7 @@ pub enum ServerEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudioLinkResponse {
     pub studio_url: String,
+    pub studio_url_mac: String,
     pub download_url: Option<String>,
     pub filename: Option<String>,
     pub expires_at: Option<i64>,

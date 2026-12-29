@@ -25,16 +25,30 @@ pub fn sign_file_url(
     (url, exp)
 }
 
-pub fn build_bambu_studio_url(target_url: &str, filename: Option<&str>) -> String {
+fn encode_studio_target(target_url: &str, filename: Option<&str>) -> String {
     let encoded = url::form_urlencoded::byte_serialize(target_url.as_bytes()).collect::<String>();
     if let Some(name) = filename {
         let leaf = name.trim().rsplit(['/', '\\']).next().unwrap_or("");
         if !leaf.is_empty() {
             let encoded_name = encode_path_segment(leaf);
-            return format!("bambustudio://open?file={encoded}&name={encoded_name}");
+            return format!("{encoded}&name={encoded_name}");
         }
     }
-    format!("bambustudio://open?file={encoded}")
+    encoded
+}
+
+pub fn build_bambu_studio_url(target_url: &str, filename: Option<&str>) -> String {
+    format!(
+        "bambustudio://open?file={}",
+        encode_studio_target(target_url, filename)
+    )
+}
+
+pub fn build_bambu_studio_mac_url(target_url: &str, filename: Option<&str>) -> String {
+    format!(
+        "bambustudioopen://{}",
+        encode_studio_target(target_url, filename)
+    )
 }
 
 pub fn compute_signature(file_id: &str, filename: &str, exp: i64, secret: &[u8]) -> String {
@@ -179,6 +193,21 @@ mod tests {
 
         let no_name_uri = build_bambu_studio_url(url, None);
         assert!(no_name_uri.starts_with("bambustudio://open?file=https%3A%2F%2Fprints.example.com"));
+        assert!(!no_name_uri.contains("&name="));
+    }
+
+    #[test]
+    fn builds_bambu_studio_mac_uri() {
+        let url = "https://prints.example.com/api/public/files/f1/part.3mf?exp=1&sig=abc";
+        let uri = build_bambu_studio_mac_url(url, Some("part.3mf"));
+        assert!(uri.starts_with("bambustudioopen://https%3A%2F%2Fprints.example.com"));
+        assert!(uri.ends_with("&name=part.3mf"));
+
+        let spaced_uri = build_bambu_studio_mac_url(url, Some("my part.3mf"));
+        assert!(spaced_uri.ends_with("&name=my%20part.3mf"));
+
+        let no_name_uri = build_bambu_studio_mac_url(url, None);
+        assert!(no_name_uri.starts_with("bambustudioopen://https%3A%2F%2Fprints.example.com"));
         assert!(!no_name_uri.contains("&name="));
     }
 
