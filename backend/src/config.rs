@@ -2,8 +2,6 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rand::RngCore;
-
 #[derive(Debug, Clone)]
 pub struct S3Config {
     pub endpoint: Option<String>,
@@ -139,7 +137,7 @@ fn load_or_create_secret(data_dir: &Path, stateless_s3: bool) -> anyhow::Result<
             "SIGNING_SECRET is not set while running in stateless S3 mode; generating an ephemeral secret (signed Bambu Studio links will invalidate on restart)"
         );
         let mut bytes = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut bytes);
+        rand::fill(&mut bytes);
         return Ok(bytes.to_vec());
     }
 
@@ -154,7 +152,7 @@ fn load_or_create_secret(data_dir: &Path, stateless_s3: bool) -> anyhow::Result<
     }
 
     let mut bytes = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::fill(&mut bytes);
     let encoded = hex::encode(bytes);
     fs::write(&secret_path, &encoded)?;
     Ok(bytes.to_vec())
