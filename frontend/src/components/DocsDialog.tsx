@@ -191,19 +191,52 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
                 <code className="rounded bg-secondary px-1 py-0.5 text-[11px] text-foreground">
                   .3mf
                 </code>{' '}
-                straight to Bambu Studio via a 15-minute temporary link.
+                straight to Bambu Studio via an expiring 15-minute HMAC-signed link.
               </p>
-              <ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
+              <ul className="list-disc space-y-1.5 pl-4 text-xs text-muted-foreground">
                 <li>
-                  Browser blocked the app link? Use{' '}
-                  <strong className="text-foreground">Download</strong> and open the file manually.
+                  <strong className="text-foreground">Platform URI schemes:</strong> macOS uses{' '}
+                  <code className="rounded bg-secondary px-1 py-0.5 text-[11px] text-foreground">
+                    bambustudioopen://
+                  </code>
+                  , Windows uses{' '}
+                  <code className="rounded bg-secondary px-1 py-0.5 text-[11px] text-foreground">
+                    bambustudio://open?file=...
+                  </code>
+                  , and the Linux AppImage registers both.
                 </li>
                 <li>
-                  Self-hosting behind an auth proxy? Allow{' '}
+                  <strong className="text-foreground">Auth-proxy requirement:</strong> Self-hosted
+                  setups behind an auth proxy <strong className="text-foreground">must</strong>{' '}
+                  bypass auth for{' '}
+                  <code className="rounded bg-secondary px-1 py-0.5 text-[11px] text-foreground">
+                    /api/public/files/*/*
+                  </code>{' '}
+                  in Pangolin (or{' '}
                   <code className="rounded bg-secondary px-1 py-0.5 text-[11px] text-foreground">
                     /api/public/files/*
                   </code>{' '}
-                  so Studio can fetch the link directly.
+                  for prefix-based proxies) because Bambu Studio fetches the signed URL without
+                  browser cookies (otherwise it fails with{' '}
+                  <code className="rounded bg-secondary px-1 py-0.5 text-[11px] text-foreground">
+                    HTTP 401
+                  </code>
+                  ). Verify an invalid signature returns{' '}
+                  <code className="rounded bg-secondary px-1 py-0.5 text-[11px] text-foreground">
+                    HTTP 403
+                  </code>{' '}
+                  from PrintQueue rather than a{' '}
+                  <code className="rounded bg-secondary px-1 py-0.5 text-[11px] text-foreground">
+                    401
+                  </code>{' '}
+                  or login redirect.
+                </li>
+                <li>
+                  <strong className="text-foreground">OS handler &amp; domain prompt:</strong> Bambu
+                  Studio shows an &ldquo;untrusted site&rdquo; confirmation prompt for self-hosted
+                  domains. If the OS blocks the link or another slicer (e.g., OrcaSlicer) owns the
+                  scheme, use <strong className="text-foreground">Download</strong> and open the
+                  file manually.
                 </li>
               </ul>
             </div>
