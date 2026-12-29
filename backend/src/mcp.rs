@@ -356,17 +356,22 @@ async fn tool_list_queue(state: &AppState, args: Value) -> Result<Value, String>
 
 #[derive(Debug, Deserialize)]
 struct ItemIdArgs {
-    id: String,
+    #[serde(alias = "id")]
+    item_id: String,
 }
 
 async fn tool_get_print_item(state: &AppState, args: Value) -> Result<Value, String> {
     let parsed: ItemIdArgs =
         serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+    let item_id = parsed.item_id.trim();
+    if item_id.is_empty() {
+        return Err("item_id is required".to_string());
+    }
     let (trays, ext) = state.mqtt.get_primary_ams().await;
-    let item = db::get_item(&state.pool, parsed.id.trim(), &trays, ext.as_ref())
+    let item = db::get_item(&state.pool, item_id, &trays, ext.as_ref())
         .await
         .map_err(|e| format_app_error(e.into()))?
-        .ok_or_else(|| format!("item {} not found", parsed.id))?;
+        .ok_or_else(|| format!("item {item_id} not found"))?;
     serde_json::to_value(item).map_err(|e| e.to_string())
 }
 
@@ -540,6 +545,7 @@ async fn tool_queue_print(
 
 #[derive(Debug, Deserialize)]
 struct AttachFileArgs {
+    #[serde(alias = "id")]
     item_id: String,
     file_name: Option<String>,
     file_base64: Option<String>,
@@ -604,6 +610,7 @@ async fn tool_attach_print_file(state: &AppState, args: Value) -> Result<Value, 
 
 #[derive(Debug, Deserialize)]
 struct CreateFileUploadUrlArgs {
+    #[serde(alias = "id")]
     item_id: String,
     file_name: String,
 }
@@ -628,7 +635,8 @@ async fn tool_create_file_upload_url(
 
 #[derive(Debug, Deserialize)]
 struct UpdatePrintItemArgs {
-    id: String,
+    item_id: Option<String>,
+    id: Option<String>,
     #[serde(flatten)]
     patch: UpdateItemRequest,
 }
@@ -636,18 +644,23 @@ struct UpdatePrintItemArgs {
 async fn tool_update_print_item(state: &AppState, args: Value) -> Result<Value, String> {
     let parsed: UpdatePrintItemArgs =
         serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
-    let updated = db::update_item(&state.pool, parsed.id.trim(), parsed.patch)
+    let raw_id = parsed.item_id.or(parsed.id).unwrap_or_default();
+    let item_id = raw_id.trim();
+    if item_id.is_empty() {
+        return Err("item_id is required".to_string());
+    }
+    let updated = db::update_item(&state.pool, item_id, parsed.patch)
         .await
         .map_err(|e| format_app_error(e.into()))?;
     if !updated {
-        return Err(format!("item {} not found", parsed.id));
+        return Err(format!("item {item_id} not found"));
     }
 
     let (trays, ext) = state.mqtt.get_primary_ams().await;
-    let item = db::get_item(&state.pool, parsed.id.trim(), &trays, ext.as_ref())
+    let item = db::get_item(&state.pool, item_id, &trays, ext.as_ref())
         .await
         .map_err(|e| format_app_error(e.into()))?
-        .ok_or_else(|| format!("item {} not found", parsed.id))?;
+        .ok_or_else(|| format!("item {item_id} not found"))?;
 
     let _ = state.events_tx.send(ServerEvent::QueueUpdated {
         reason: "mcp_item_updated".to_string(),
@@ -659,7 +672,10 @@ async fn tool_update_print_item(state: &AppState, args: Value) -> Result<Value, 
 async fn tool_delete_print_item(state: &AppState, args: Value) -> Result<Value, String> {
     let parsed: ItemIdArgs =
         serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
-    let id = parsed.id.trim().to_string();
+    let id = parsed.item_id.trim().to_string();
+    if id.is_empty() {
+        return Err("item_id is required".to_string());
+    }
     let deleted = db::delete_item(&state.pool, &id)
         .await
         .map_err(|e| format_app_error(e.into()))?;
@@ -744,6 +760,7 @@ async fn tool_get_printers_status(state: &AppState) -> Result<Value, String> {
 
 #[derive(Debug, Deserialize)]
 struct StudioLinkArgs {
+    #[serde(alias = "id")]
     item_id: String,
 }
 
@@ -798,9 +815,9 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Print item UUID." }
+                    "item_id": { "type": "string", "description": "Print item UUID." }
                 },
-                "required": ["id"],
+                "required": ["item_id"],
                 "additionalProperties": false
             }
         },
@@ -876,7 +893,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Print item UUID." },
+                    "item_id": { "type": "string", "description": "Print item UUID." },
                     "title": { "type": "string" },
                     "notes": { "type": "string" },
                     "stage": { "type": "string", "enum": ["idea", "ready", "printing", "done"] },
@@ -905,7 +922,7 @@ fn tool_definitions() -> Value {
                         }
                     }
                 },
-                "required": ["id"],
+                "required": ["item_id"],
                 "additionalProperties": false
             }
         },
@@ -915,9 +932,9 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "Print item UUID." }
+                    "item_id": { "type": "string", "description": "Print item UUID." }
                 },
-                "required": ["id"],
+                "required": ["item_id"],
                 "additionalProperties": false
             }
         },
@@ -1336,6 +1353,77 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Invoke-RestMethod"));
+
+        for item_tool in [
+            "get_print_item",
+            "attach_print_file",
+            "create_file_upload_url",
+            "update_print_item",
+            "delete_print_item",
+            "create_studio_link",
+        ] {
+            let def = arr.iter().find(|t| t["name"] == item_tool).unwrap();
+            assert!(
+                def["inputSchema"]["properties"]["item_id"].is_object(),
+                "{item_tool} missing item_id property"
+            );
+            assert!(
+                def["inputSchema"]["properties"].get("id").is_none(),
+                "{item_tool} should not declare id property"
+            );
+            let required = def["inputSchema"]["required"].as_array().unwrap();
+            assert!(
+                required.iter().any(|v| v == "item_id"),
+                "{item_tool} must require item_id"
+            );
+        }
+    }
+
+    #[test]
+    fn item_id_and_legacy_id_alias_deserialize() {
+        let a: ItemIdArgs = serde_json::from_value(json!({ "item_id": "u1" })).unwrap();
+        assert_eq!(a.item_id, "u1");
+        let a_legacy: ItemIdArgs = serde_json::from_value(json!({ "id": "u2" })).unwrap();
+        assert_eq!(a_legacy.item_id, "u2");
+
+        let att: AttachFileArgs = serde_json::from_value(json!({ "item_id": "u1" })).unwrap();
+        assert_eq!(att.item_id, "u1");
+        let att_legacy: AttachFileArgs = serde_json::from_value(json!({ "id": "u2" })).unwrap();
+        assert_eq!(att_legacy.item_id, "u2");
+
+        let up: CreateFileUploadUrlArgs =
+            serde_json::from_value(json!({ "item_id": "u1", "file_name": "a.3mf" })).unwrap();
+        assert_eq!(up.item_id, "u1");
+        let up_legacy: CreateFileUploadUrlArgs =
+            serde_json::from_value(json!({ "id": "u2", "file_name": "a.3mf" })).unwrap();
+        assert_eq!(up_legacy.item_id, "u2");
+
+        let sl: StudioLinkArgs = serde_json::from_value(json!({ "item_id": "u1" })).unwrap();
+        assert_eq!(sl.item_id, "u1");
+        let sl_legacy: StudioLinkArgs = serde_json::from_value(json!({ "id": "u2" })).unwrap();
+        assert_eq!(sl_legacy.item_id, "u2");
+
+        let upd: UpdatePrintItemArgs = serde_json::from_value(json!({
+            "item_id": "u1",
+            "stage": "ready",
+            "notes": "updated"
+        }))
+        .unwrap();
+        assert_eq!(upd.item_id.as_deref(), Some("u1"));
+        assert_eq!(upd.id, None);
+        assert_eq!(upd.patch.stage.as_deref(), Some("ready"));
+        assert_eq!(upd.patch.notes.as_deref(), Some("updated"));
+
+        let upd_legacy: UpdatePrintItemArgs = serde_json::from_value(json!({
+            "id": "u2",
+            "stage": "done",
+            "notes": "legacy"
+        }))
+        .unwrap();
+        assert_eq!(upd_legacy.item_id, None);
+        assert_eq!(upd_legacy.id.as_deref(), Some("u2"));
+        assert_eq!(upd_legacy.patch.stage.as_deref(), Some("done"));
+        assert_eq!(upd_legacy.patch.notes.as_deref(), Some("legacy"));
     }
 
     #[tokio::test]
@@ -1766,7 +1854,15 @@ mod tests {
             "queue_print",
             json!({
                 "title": "MCP Signed Upload Bracket",
-                "upload_file_name": "my bracket.3mf"
+                "upload_file_name": "my bracket.3mf",
+                "filaments": [
+                    {
+                        "material": "PLA",
+                        "color_hex": "#112233",
+                        "color_name": "Deep Navy",
+                        "grams": 30.0
+                    }
+                ]
             }),
             &mcp_headers,
         )
@@ -1804,16 +1900,16 @@ mod tests {
         assert_eq!(uploaded_item["plates"][0]["name"], "Main Bracket");
         assert_eq!(uploaded_item["plates"][0]["estimated_print_seconds"], 5400);
         let filaments = uploaded_item["filaments"].as_array().unwrap();
-        let item_level: Vec<_> = filaments
-            .iter()
-            .filter(|f| f["plate_id"].is_null())
-            .collect();
-        let plate_level: Vec<_> = filaments
-            .iter()
-            .filter(|f| !f["plate_id"].is_null())
-            .collect();
-        assert_eq!(item_level.len(), 2);
-        assert_eq!(plate_level.len(), 2);
+        assert_eq!(filaments.len(), 2);
+        assert!(filaments.iter().all(|f| f["plate_id"].is_null()));
+        assert!(filaments.iter().all(|f| f["source"] == "3mf"));
+        assert!(filaments.iter().all(|f| f["source"] != "manual"));
+        let pla_row = filaments.iter().find(|f| f["material"] == "PLA").unwrap();
+        assert_eq!(pla_row["color_name"], "Deep Navy");
+        let matched_slots = uploaded_item["ams_match"]["matched_slots"]
+            .as_array()
+            .unwrap();
+        assert_eq!(matched_slots.len(), 2);
 
         let thumb_url = uploaded_item["thumbnail_url"].as_str().unwrap().to_string();
         let thumb_resp = app
