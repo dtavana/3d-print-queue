@@ -2106,4 +2106,146 @@ mod tests {
         assert_eq!(body["error"]["code"], ERR_METHOD_NOT_FOUND);
         assert_eq!(body["id"], 2);
     }
+
+    #[tokio::test]
+    async fn mcp_queue_print_manual_filaments_then_signed_3mf_upload_deduplicates() {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            eprintln!("Skipping Postgres integration test (TEST_DATABASE_URL not set)");
+            return;
+        };
+        let pool = db::init_pool(&url).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let state = make_test_state(dir.path(), pool.clone(), 10 * 1024 * 1024);
+        let app = build_router(state);
+        let sample_3mf = build_sample_sliced_3mf();
+
+        let mcp_headers = [
+            ("host", "prints.internal.example.test"),
+            ("x-forwarded-proto", "https"),
+        ];
+
+        // 1. queue_print with manual filaments and upload_file_name
+        let (status, body) = mcp_tool_call(
+            app.clone(),
+            1,
+            "queue_print",
+            json!({
+                "title": "MCP Dedupe Bracket",
+                "upload_file_name": "bracket.3mf",
+                "filaments": [
+                    { "material": "PLA", "color_hex": "#112233", "color_name": "Navy", "grams": 40.0 },
+                    { "material": "petg", "color_hex": "ffffff" },
+                    { "material": "PLA Basic" },
+                    { "material": "TPU", "color_hex": "#FF0000", "grams": 10.0 }
+                ]
+            }),
+            &mcp_headers,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["result"]["isError"], false);
+        let pre_payload: Value =
+            serde_json::from_str(body["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let item_id = pre_payload["id"].as_str().unwrap().to_string();
+        let pre_filaments = pre_payload["filaments"].as_array().unwrap();
+        assert_eq!(pre_filaments.len(), 4);
+        assert!(pre_filaments
+            .iter()
+            .all(|f| f["plate_id"].is_null() && f["source"] == "manual"));
+
+        let upload_url = pre_payload["upload"]["upload_url"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 2. Raw PUT of sample sliced .3mf
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(signed_path_and_query(&upload_url))
+                    .header(header::CONTENT_TYPE, "application/octet-stream")
+                    .body(Body::from(sample_3mf))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, uploaded_item) = response_json(resp).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(uploaded_item["stage"], "ready");
+
+        let filaments = uploaded_item["filaments"].as_array().unwrap();
+        assert_eq!(filaments.len(), 2);
+        assert!(filaments
+            .iter()
+            .all(|f| f["plate_id"].is_null() && f["source"] == "3mf"));
+        let pla = filaments
+            .iter()
+            .find(|f| f["material"] == "PLA" && f["color_hex"] == "#112233")
+            .unwrap();
+        assert_eq!(pla["color_name"], "Navy");
+        assert!(filaments
+            .iter()
+            .any(|f| f["material"] == "PETG" && f["color_hex"] == "#FFFFFF"));
+        assert_eq!(
+            uploaded_item["ams_match"]["matched_slots"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // 3. Legacy duplicate + distinct manual rows in DB are deduplicated on read
+        for (mat, hex) in [("PLA", "#112233"), ("TPU", "#FF0000")] {
+            sqlx::query(
+                "INSERT INTO item_filaments (id, item_id, plate_id, material, color_hex, color_name, grams, source)
+                 VALUES ($1, $2, NULL, $3, $4, NULL, NULL, 'manual')",
+            )
+            .bind(uuid::Uuid::new_v4().to_string())
+            .bind(&item_id)
+            .bind(mat)
+            .bind(hex)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let (status, get_body) = mcp_tool_call(
+            app,
+            2,
+            "get_print_item",
+            json!({ "item_id": item_id }),
+            &mcp_headers,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(get_body["result"]["isError"], false);
+        let fetched: Value =
+            serde_json::from_str(get_body["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        let fetched_item_level: Vec<_> = fetched["filaments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["plate_id"].is_null())
+            .collect();
+        assert_eq!(fetched_item_level.len(), 3);
+        assert_eq!(
+            fetched_item_level
+                .iter()
+                .filter(|f| f["material"] == "PLA")
+                .count(),
+            1
+        );
+        assert_eq!(
+            fetched["ams_match"]["matched_slots"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+
+        let _ = db::delete_item(&pool, &item_id).await;
+    }
 }

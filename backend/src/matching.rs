@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::models::{
     AmsMatchSummary, AmsReadiness, AmsTray, ItemFilamentResponse, MatchKind, MatchedFilamentSlot,
 };
@@ -98,6 +100,70 @@ pub fn delta_e_76(hex_a: &str, hex_b: &str) -> Option<f64> {
     Some(((l1 - l2).powi(2) + (a1 - a2).powi(2) + (bb1 - bb2).powi(2)).sqrt())
 }
 
+pub fn filament_dedupe_key(material: &str, color_hex: Option<&str>) -> (String, Option<String>) {
+    (
+        normalize_material(material),
+        color_hex.and_then(normalize_hex_color),
+    )
+}
+
+pub fn filament_colors_match(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(hex_a), Some(hex_b)) => {
+            hex_a.eq_ignore_ascii_case(hex_b)
+                || delta_e_76(hex_a, hex_b)
+                    .map(|d| d <= EXACT_COLOR_DELTA_E_THRESHOLD)
+                    .unwrap_or(false)
+        }
+        _ => true,
+    }
+}
+
+pub fn is_manual_superseded_by_3mf(
+    manual_material: &str,
+    manual_color_hex: Option<&str>,
+    three_mf_keys: &[(String, Option<String>)],
+) -> bool {
+    let (m_mat, m_hex) = filament_dedupe_key(manual_material, manual_color_hex);
+    three_mf_keys.iter().any(|(t_mat, t_hex)| {
+        *t_mat == m_mat && filament_colors_match(m_hex.as_deref(), t_hex.as_deref())
+    })
+}
+
+pub fn deduplicate_filaments(filaments: &[ItemFilamentResponse]) -> Vec<ItemFilamentResponse> {
+    let three_mf_keys: Vec<(String, Option<String>)> = filaments
+        .iter()
+        .filter(|f| f.source == "3mf")
+        .map(|f| filament_dedupe_key(&f.material, f.color_hex.as_deref()))
+        .collect();
+
+    let mut out = Vec::with_capacity(filaments.len());
+    let mut seen_3mf: HashSet<(String, Option<String>)> = HashSet::new();
+    let mut seen_manual: HashSet<(String, Option<String>)> = HashSet::new();
+
+    for f in filaments {
+        if f.source == "3mf" {
+            let exact_key = (
+                f.material.trim().to_ascii_uppercase(),
+                f.color_hex.as_deref().and_then(normalize_hex_color),
+            );
+            if seen_3mf.insert(exact_key) {
+                out.push(f.clone());
+            }
+        } else {
+            if is_manual_superseded_by_3mf(&f.material, f.color_hex.as_deref(), &three_mf_keys) {
+                continue;
+            }
+            let key = filament_dedupe_key(&f.material, f.color_hex.as_deref());
+            if seen_manual.insert(key) {
+                out.push(f.clone());
+            }
+        }
+    }
+
+    out
+}
+
 pub fn evaluate_item_match(
     required: &[ItemFilamentResponse],
     trays: &[AmsTray],
@@ -110,16 +176,18 @@ pub fn evaluate_item_match(
         };
     }
 
+    let deduped = deduplicate_filaments(required);
+
     let mut available: Vec<&AmsTray> = trays.iter().collect();
     if let Some(ext) = external_spool {
         available.push(ext);
     }
 
-    let mut matched_slots = Vec::with_capacity(required.len());
+    let mut matched_slots = Vec::with_capacity(deduped.len());
     let mut has_missing = false;
     let mut has_material_only = false;
 
-    for req in required {
+    for req in &deduped {
         let req_mat = normalize_material(&req.material);
         let mut best_exact: Option<(&AmsTray, f64)> = None;
         let mut best_material: Option<(&AmsTray, Option<f64>)> = None;
@@ -693,5 +761,112 @@ mod tests {
         let two_char = vec![candidate("item-2", "v2", "ready", None, &[], &[])];
         let res = match_job_to_item(&two_char, "p1", Some("v2"), None).unwrap();
         assert_eq!(res.item_id, "item-2");
+    }
+
+    fn fil(id: &str, material: &str, color: Option<&str>, source: &str) -> ItemFilamentResponse {
+        ItemFilamentResponse {
+            id: id.to_string(),
+            item_id: "i1".to_string(),
+            plate_id: None,
+            material: material.to_string(),
+            color_hex: color.map(str::to_string),
+            color_name: None,
+            grams: Some(20.0),
+            source: source.to_string(),
+        }
+    }
+
+    #[test]
+    fn dedupe_prefers_3mf_regardless_of_order() {
+        let manual = fil("m1", "PLA", Some("#112233"), "manual");
+        let parsed = fil("t1", "PLA", Some("#112233"), "3mf");
+
+        let a = deduplicate_filaments(&[manual.clone(), parsed.clone()]);
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].id, "t1");
+        assert_eq!(a[0].source, "3mf");
+
+        let b = deduplicate_filaments(&[parsed, manual]);
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].id, "t1");
+        assert_eq!(b[0].source, "3mf");
+    }
+
+    #[test]
+    fn dedupe_normalizes_material_variants_and_hex_formats() {
+        let manual_variant = fil("m1", "PLA Basic", Some("112233ff"), "manual");
+        let parsed_base = fil("t1", "PLA", Some("#112233"), "3mf");
+        let res1 = deduplicate_filaments(&[manual_variant, parsed_base]);
+        assert_eq!(res1.len(), 1);
+        assert_eq!(res1[0].id, "t1");
+
+        let manual_base = fil("m2", "PLA", Some("#112233"), "manual");
+        let parsed_variant = fil("t2", "PLA Basic", Some("112233FF"), "3mf");
+        let res2 = deduplicate_filaments(&[manual_base, parsed_variant]);
+        assert_eq!(res2.len(), 1);
+        assert_eq!(res2[0].id, "t2");
+    }
+
+    #[test]
+    fn dedupe_suppresses_near_color_manual_within_delta_e_threshold() {
+        let near_manual = fil("m1", "PLA Basic", Some("#151515"), "manual");
+        let parsed = fil("t1", "PLA", Some("#111111"), "3mf");
+        let res = deduplicate_filaments(&[near_manual, parsed]);
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].id, "t1");
+    }
+
+    #[test]
+    fn dedupe_supersedes_colorless_manual_but_keeps_distinct_color_or_material() {
+        let colorless_manual = fil("m1", "PLA Basic", None, "manual");
+        let different_color_manual = fil("m2", "PLA", Some("#AA0000"), "manual");
+        let distinct_material_manual = fil("m3", "TPU", Some("#FF0000"), "manual");
+        let parsed = fil("t1", "PLA", Some("#112233"), "3mf");
+
+        let res = deduplicate_filaments(&[
+            colorless_manual,
+            different_color_manual,
+            distinct_material_manual,
+            parsed,
+        ]);
+        assert_eq!(res.len(), 3);
+        let ids: Vec<&str> = res.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, vec!["m2", "m3", "t1"]);
+    }
+
+    #[test]
+    fn dedupe_supersedes_manual_when_3mf_is_colorless() {
+        let colored_manual = fil("m1", "PLA", Some("#112233"), "manual");
+        let colorless_3mf = fil("t1", "PLA", None, "3mf");
+
+        let res = deduplicate_filaments(&[colored_manual, colorless_3mf]);
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].id, "t1");
+    }
+
+    #[test]
+    fn dedupe_preserves_distinct_3mf_subtypes_and_collapses_exact_3mf_and_manual_dupes() {
+        let basic_3mf = fil("t1", "PLA Basic", Some("#000000"), "3mf");
+        let matte_3mf = fil("t2", "PLA Matte", Some("#000000"), "3mf");
+        let dup_basic_3mf = fil("t3", " pla basic ", Some("000000ff"), "3mf");
+        let manual_1 = fil("m1", "TPU 95A", Some("#ff0000"), "manual");
+        let manual_2 = fil("m2", "TPU", Some("FF0000FF"), "manual");
+
+        let res = deduplicate_filaments(&[basic_3mf, matte_3mf, dup_basic_3mf, manual_1, manual_2]);
+        assert_eq!(res.len(), 3);
+        let ids: Vec<&str> = res.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, vec!["t1", "t2", "m1"]);
+    }
+
+    #[test]
+    fn evaluate_item_match_deduplicates_required_filaments() {
+        let trays = vec![tray("AMS A1", "PLA", "#112233", false)];
+        let manual = fil("m1", "PLA", Some("#112233"), "manual");
+        let parsed = fil("t1", "PLA", Some("#112233"), "3mf");
+
+        let result = evaluate_item_match(&[manual, parsed], &trays, None);
+        assert_eq!(result.status, AmsReadiness::ReadyExact);
+        assert_eq!(result.matched_slots.len(), 1);
+        assert_eq!(result.matched_slots[0].filament_id.as_deref(), Some("t1"));
     }
 }

@@ -3,7 +3,12 @@ import type { DraggableAttributes, DraggableSyntheticListeners } from '@dnd-kit/
 import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { Box, Clock, GripVertical, Layers, Link2 } from 'lucide-react'
-import { formatAmsBadgeLabel, formatDuration, siteDisplayName } from '@/lib/ams'
+import {
+  dedupeItemFilaments,
+  formatAmsBadgeLabel,
+  formatDuration,
+  siteDisplayName,
+} from '@/lib/ams'
 import type { PrintItem } from '@/lib/types'
 import { Badge } from './ui/badge'
 import { cn } from '@/lib/utils'
@@ -39,8 +44,7 @@ export function PrintCardContent({
 }: PrintCardContentProps) {
   const amsLabel = formatAmsBadgeLabel(item.ams_match)
   const duration = formatDuration(item.estimated_print_seconds)
-  const uniqueFilaments = item.filaments.filter((f) => f.plate_id === null)
-  const filamentList = uniqueFilaments.length > 0 ? uniqueFilaments : item.filaments.slice(0, 4)
+  const filamentList = dedupeItemFilaments(item.filaments)
   const has3mf = item.files.some((f) => f.file_type === '3mf')
 
   const amsVariant =

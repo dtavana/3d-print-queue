@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
+  dedupeItemFilaments,
   filterItems,
   formatAmsBadgeLabel,
   formatAmsEnv,
   formatDuration,
   getAmsDrynessLabel,
   isAmsHumidityWarning,
+  normalizeHexColor,
+  normalizeMaterial,
   parseShareParams,
 } from './ams'
-import type { PrintItem } from './types'
+import type { ItemFilament, PrintItem } from './types'
 
 function makeItem(overrides: Partial<PrintItem>): PrintItem {
   return {
@@ -182,5 +185,76 @@ describe('ams helpers', () => {
     expect(isAmsHumidityWarning({ ams_humidity: 2, ams_humidity_raw: 12 })).toBe(true)
     expect(isAmsHumidityWarning({ ams_humidity: null, ams_humidity_raw: null })).toBe(false)
     expect(isAmsHumidityWarning({ ams_humidity: null })).toBe(false)
+  })
+
+  it('normalizes materials and hex colors consistently with backend', () => {
+    expect(normalizeMaterial('PLA Basic')).toBe('PLA')
+    expect(normalizeMaterial('PLA-CF Black')).toBe('PLA-CF')
+    expect(normalizeMaterial('PETG CF')).toBe('PETG-CF')
+    expect(normalizeMaterial('PA6-GF')).toBe('PA')
+    expect(normalizeMaterial('Nylon')).toBe('PA')
+    expect(normalizeMaterial('TPU 95A')).toBe('TPU')
+    expect(normalizeMaterial('   ')).toBe('UNKNOWN')
+
+    expect(normalizeHexColor('112233ff')).toBe('#112233')
+    expect(normalizeHexColor('#abcdef')).toBe('#ABCDEF')
+    expect(normalizeHexColor('bad')).toBeNull()
+    expect(normalizeHexColor(null)).toBeNull()
+  })
+
+  it('deduplicates manual and 3mf filaments regardless of input order', () => {
+    const mk = (
+      id: string,
+      material: string,
+      color_hex: string | null,
+      source: '3mf' | 'manual',
+      plate_id: string | null = null,
+    ): ItemFilament => ({
+      id,
+      item_id: '1',
+      plate_id,
+      material,
+      color_hex,
+      color_name: null,
+      grams: 20,
+      source,
+    })
+
+    const manualExact = mk('m1', 'PLA', '#112233', 'manual')
+    const parsedExact = mk('t1', 'PLA', '#112233', '3mf')
+    expect(dedupeItemFilaments([manualExact, parsedExact]).map((f) => f.id)).toEqual(['t1'])
+    expect(dedupeItemFilaments([parsedExact, manualExact]).map((f) => f.id)).toEqual(['t1'])
+
+    const manualVariant = mk('m2', 'PLA Basic', '112233ff', 'manual')
+    const manualColorless = mk('m3', 'PLA', null, 'manual')
+    const manualDifferentHex = mk('m4', 'PLA', '#AA0000', 'manual')
+    const manualDistinctMat = mk('m5', 'TPU', '#FF0000', 'manual')
+    expect(
+      dedupeItemFilaments([
+        manualVariant,
+        manualColorless,
+        manualDifferentHex,
+        manualDistinctMat,
+        parsedExact,
+      ]).map((f) => f.id),
+    ).toEqual(['t1', 'm4', 'm5'])
+
+    // Distinct 3mf subtypes preserved; exact 3mf duplicates collapsed
+    const basic3mf = mk('t2', 'PLA Basic', '#000000', '3mf')
+    const matte3mf = mk('t3', 'PLA Matte', '#000000', '3mf')
+    const dupBasic3mf = mk('t4', ' pla basic ', '000000ff', '3mf')
+    expect(dedupeItemFilaments([basic3mf, matte3mf, dupBasic3mf]).map((f) => f.id)).toEqual([
+      't2',
+      't3',
+    ])
+
+    // Plate-level fallback collapses duplicates across plates
+    const plate1Pla = mk('p1', 'PLA', '#112233', '3mf', 'plate-1')
+    const plate2Pla = mk('p2', 'PLA', '#112233', '3mf', 'plate-2')
+    const plate2Petg = mk('p3', 'PETG', '#FFFFFF', '3mf', 'plate-2')
+    expect(dedupeItemFilaments([plate1Pla, plate2Pla, plate2Petg]).map((f) => f.id)).toEqual([
+      'p1',
+      'p3',
+    ])
   })
 })
