@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import * as Popover from '@radix-ui/react-popover'
 import {
   DndContext,
   DragOverlay,
@@ -23,7 +24,17 @@ import {
   sortableKeyboardCoordinates,
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable'
+import { ChevronDown, ChevronRight, SlidersHorizontal } from 'lucide-react'
 import { STAGES } from '@/lib/ams'
+import {
+  DONE_MAX_VISIBLE_PRESETS,
+  loadDoneCollapsed,
+  loadDoneMaxVisible,
+  saveDoneCollapsed,
+  saveDoneMaxVisible,
+  sortDoneItems,
+  type DoneMaxVisible,
+} from '@/lib/doneColumn'
 import type { ItemStage, PrintItem } from '@/lib/types'
 import { PrintCard, PrintCardContent } from './PrintCard'
 import { cn } from '@/lib/utils'
@@ -143,9 +154,6 @@ export function resolveDropMove(
   const targetStage = getContainerStage(items, overId)
   if (!targetStage) return null
 
-  const currentColItems = items.filter((i) => i.stage === targetStage).sort(sortStageItems)
-  const oldIndex = currentColItems.findIndex((i) => i.id === activeId)
-
   const effectiveOrigin: DragOrigin | null =
     origin !== undefined
       ? origin
@@ -156,6 +164,13 @@ export function resolveDropMove(
             .sort(sortStageItems)
             .findIndex((i) => i.id === activeId),
         }
+
+  if (targetStage === 'done' && (effectiveOrigin?.stage ?? activeItem.stage) === 'done') {
+    return null
+  }
+
+  const currentColItems = items.filter((i) => i.stage === targetStage).sort(sortStageItems)
+  const oldIndex = currentColItems.findIndex((i) => i.id === activeId)
 
   let nextColItems = currentColItems
   let finalIndex = oldIndex
@@ -204,16 +219,26 @@ function StageColumn({
   stage,
   label,
   accent,
+  totalCount,
   items,
   isDropTarget,
   onSelect,
+  isCollapsed = false,
+  onToggleCollapse,
+  headerActions,
+  footer,
 }: {
   stage: ItemStage
   label: string
   accent: string
+  totalCount: number
   items: PrintItem[]
   isDropTarget: boolean
   onSelect: (item: PrintItem) => void
+  isCollapsed?: boolean
+  onToggleCollapse?: () => void
+  headerActions?: ReactNode
+  footer?: ReactNode
 }) {
   const { setNodeRef, isOver } = useDroppable({
     id: `column:${stage}`,
@@ -226,40 +251,77 @@ function StageColumn({
     <div
       ref={setNodeRef}
       data-stage={stage}
+      data-collapsed={isCollapsed ? 'true' : undefined}
       className={cn(
-        'flex min-h-[260px] flex-col rounded-2xl border border-border/80 bg-column p-3 transition-colors',
+        'flex flex-col rounded-2xl border border-border/80 bg-column p-3 transition-colors',
+        isCollapsed ? 'self-start' : 'min-h-[260px]',
         highlighted && 'border-emerald-500/60 bg-success-surface/60',
       )}
     >
-      <div className="mb-3 flex items-center justify-between px-1">
-        <div className="flex items-center gap-2">
+      <div
+        className={cn('flex items-center justify-between px-1', isCollapsed ? 'mb-2.5' : 'mb-3')}
+      >
+        <div className={cn('flex items-center', onToggleCollapse ? 'gap-1.5' : 'gap-2')}>
+          {onToggleCollapse && (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              aria-expanded={!isCollapsed}
+              aria-label={isCollapsed ? `Expand ${label} column` : `Collapse ${label} column`}
+              title={isCollapsed ? `Expand ${label} column` : `Collapse ${label} column`}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 cursor-pointer"
+            >
+              {isCollapsed ? (
+                <ChevronRight className="h-4 w-4" />
+              ) : (
+                <ChevronDown className="h-4 w-4" />
+              )}
+            </button>
+          )}
           <h2 className={cn('text-sm font-semibold', accent)}>{label}</h2>
           <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-            {items.length}
+            {totalCount}
           </span>
         </div>
+        {headerActions}
       </div>
 
-      <SortableContext
-        id={stage}
-        items={items.map((i) => i.id)}
-        strategy={verticalListSortingStrategy}
-      >
-        <div className="flex flex-1 flex-col gap-2.5">
-          {items.length === 0 ? (
-            <div
-              className={cn(
-                'flex flex-1 items-center justify-center rounded-xl border border-dashed border-border p-6 text-center text-xs text-subtle-foreground transition-colors',
-                highlighted && 'border-emerald-500/60 bg-emerald-500/5 text-primary-text',
-              )}
-            >
-              Empty
-            </div>
-          ) : (
-            items.map((item) => <PrintCard key={item.id} item={item} onSelect={onSelect} />)
+      {isCollapsed ? (
+        <div
+          className={cn(
+            'flex min-h-[84px] items-center justify-center rounded-xl border border-dashed px-4 py-3 text-center text-xs transition-colors',
+            highlighted
+              ? 'border-success-border bg-success-surface font-medium text-success-foreground'
+              : 'border-border text-subtle-foreground',
           )}
+        >
+          Drop here to mark done
         </div>
-      </SortableContext>
+      ) : (
+        <>
+          <SortableContext
+            id={stage}
+            items={items.map((i) => i.id)}
+            strategy={verticalListSortingStrategy}
+          >
+            <div className="flex flex-1 flex-col gap-2.5">
+              {items.length === 0 ? (
+                <div
+                  className={cn(
+                    'flex flex-1 items-center justify-center rounded-xl border border-dashed border-border p-6 text-center text-xs text-subtle-foreground transition-colors',
+                    highlighted && 'border-emerald-500/60 bg-emerald-500/5 text-primary-text',
+                  )}
+                >
+                  Empty
+                </div>
+              ) : (
+                items.map((item) => <PrintCard key={item.id} item={item} onSelect={onSelect} />)
+              )}
+            </div>
+          </SortableContext>
+          {footer}
+        </>
+      )}
     </div>
   )
 }
@@ -271,6 +333,11 @@ export function QueueBoard({ items, onSelect, onMoveItem }: QueueBoardProps) {
   const dragOriginRef = useRef<DragOrigin | null>(null)
   const suppressClickRef = useRef(false)
   const suppressTimerRef = useRef<number | null>(null)
+
+  const [doneMaxVisible, setDoneMaxVisible] = useState<DoneMaxVisible>(() => loadDoneMaxVisible())
+  const [doneCollapsed, setDoneCollapsed] = useState<boolean>(() => loadDoneCollapsed())
+  const [showAllDone, setShowAllDone] = useState(false)
+  const [doneSettingsOpen, setDoneSettingsOpen] = useState(false)
 
   useEffect(() => {
     return () => {
@@ -325,7 +392,10 @@ export function QueueBoard({ items, onSelect, onMoveItem }: QueueBoardProps) {
     const activeItem = items.find((i) => i.id === id)
     if (!activeItem) return
 
-    const originColItems = items.filter((i) => i.stage === activeItem.stage).sort(sortStageItems)
+    const originColItems =
+      activeItem.stage === 'done'
+        ? sortDoneItems(items.filter((i) => i.stage === 'done'))
+        : items.filter((i) => i.stage === activeItem.stage).sort(sortStageItems)
     const originIndex = originColItems.findIndex((i) => i.id === id)
 
     dragOriginRef.current = {
@@ -356,6 +426,11 @@ export function QueueBoard({ items, onSelect, onMoveItem }: QueueBoardProps) {
 
     setActiveOverStage(overContainer)
 
+    if (overContainer === 'done') {
+      setDraftItems((prev) => (prev === items ? prev : items))
+      return
+    }
+
     if (activeContainer === overContainer) return
 
     const translated = active.rect.current.translated
@@ -366,6 +441,22 @@ export function QueueBoard({ items, onSelect, onMoveItem }: QueueBoardProps) {
     setDraftItems((prev) =>
       previewCrossColumnMove(prev ?? items, activeItemId, overId, isBelowOverItem),
     )
+  }
+
+  const handleToggleDoneCollapse = () => {
+    const next = !doneCollapsed
+    setDoneCollapsed(next)
+    saveDoneCollapsed(next)
+    if (next) {
+      setShowAllDone(false)
+    }
+  }
+
+  const handleSelectDoneMaxVisible = (value: DoneMaxVisible) => {
+    setDoneMaxVisible(value)
+    saveDoneMaxVisible(value)
+    setShowAllDone(false)
+    setDoneSettingsOpen(false)
   }
 
   const handleDragEnd = (event: DragEndEvent) => {
@@ -408,16 +499,106 @@ export function QueueBoard({ items, onSelect, onMoveItem }: QueueBoardProps) {
     >
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
         {STAGES.map((stage) => {
-          const colItems = workingItems.filter((i) => i.stage === stage.id).sort(sortStageItems)
+          const rawColItems = workingItems.filter((i) => i.stage === stage.id)
+          if (stage.id !== 'done') {
+            const colItems = rawColItems.sort(sortStageItems)
+            return (
+              <StageColumn
+                key={stage.id}
+                stage={stage.id}
+                label={stage.label}
+                accent={stage.accent}
+                totalCount={colItems.length}
+                items={colItems}
+                isDropTarget={activeOverStage === stage.id}
+                onSelect={handleSelect}
+              />
+            )
+          }
+
+          const sortedDoneItems = sortDoneItems(rawColItems)
+          const isTruncated =
+            doneMaxVisible !== 'all' && !showAllDone && sortedDoneItems.length > doneMaxVisible
+          const canToggleShowAll =
+            doneMaxVisible !== 'all' && sortedDoneItems.length > doneMaxVisible
+          const visibleDoneItems = isTruncated
+            ? sortedDoneItems.slice(0, doneMaxVisible)
+            : sortedDoneItems
+          const hiddenCount = sortedDoneItems.length - visibleDoneItems.length
+
+          const doneSettingsPopover = (
+            <Popover.Root open={doneSettingsOpen} onOpenChange={setDoneSettingsOpen}>
+              <Popover.Trigger asChild>
+                <button
+                  type="button"
+                  aria-label="Done column settings"
+                  title="Done column settings"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 cursor-pointer"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                </button>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content
+                  align="end"
+                  sideOffset={8}
+                  className="z-50 w-56 rounded-xl border border-border bg-popover p-3 text-xs text-foreground shadow-xl focus:outline-none"
+                >
+                  <div className="mb-2 font-medium text-foreground">Max visible cards</div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {DONE_MAX_VISIBLE_PRESETS.map((preset) => {
+                      const active = doneMaxVisible === preset
+                      const presetLabel = preset === 'all' ? 'All' : String(preset)
+                      return (
+                        <button
+                          key={presetLabel}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => handleSelectDoneMaxVisible(preset)}
+                          className={cn(
+                            'rounded-md border px-2 py-1.5 text-center text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 cursor-pointer',
+                            active
+                              ? 'border-success-border bg-success-surface text-success-foreground'
+                              : 'border-border bg-muted text-secondary-foreground hover:bg-secondary hover:text-foreground',
+                          )}
+                        >
+                          {presetLabel}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <p className="mt-2 text-[11px] text-muted-foreground">
+                    Most recently completed first
+                  </p>
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
+          )
+
+          const doneFooter = canToggleShowAll ? (
+            <button
+              type="button"
+              onClick={() => setShowAllDone((prev) => !prev)}
+              className="mt-2.5 w-full rounded-xl border border-border bg-muted/70 px-3 py-2 text-xs font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 cursor-pointer"
+            >
+              {showAllDone ? 'Show less' : `Show ${hiddenCount} more`}
+            </button>
+          ) : null
+
           return (
             <StageColumn
               key={stage.id}
               stage={stage.id}
               label={stage.label}
               accent={stage.accent}
-              items={colItems}
+              totalCount={sortedDoneItems.length}
+              items={visibleDoneItems}
               isDropTarget={activeOverStage === stage.id}
               onSelect={handleSelect}
+              isCollapsed={doneCollapsed}
+              onToggleCollapse={handleToggleDoneCollapse}
+              headerActions={doneSettingsPopover}
+              footer={doneFooter}
             />
           )
         })}
