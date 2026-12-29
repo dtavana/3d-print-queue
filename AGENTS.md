@@ -85,58 +85,12 @@ npm run build
 
 ## 5. Jujutsu (`jj`) & Pull Request Workflow
 
-This repository uses **Jujutsu (`jj`)** colocated with Git. Always pass `--no-pager` immediately after `jj`.
+Follow the standard `jj` + `gh` PR workflow (`haki/rules/pr.md`): branch from `main@origin`, run Section 2 gates, push a dedicated bookmark, open a PR with explicit `--head`, attach Section 3 screenshots for UI changes, and watch CI.
 
-1. **Start from latest `main@origin`:**
-   ```bash
-   jj --no-pager git fetch
-   jj --no-pager new main@origin -m "<type>(<scope>): <concise summary>"
-   ```
-2. **Run local quality gates** (Section 2) and inspect your diff:
-   ```bash
-   jj --no-pager diff --stat
-   ```
-3. **Create and push a dedicated bookmark:**
-   ```bash
-   jj --no-pager bookmark create <bookmark-name> -r @
-   jj --no-pager git push --bookmark <bookmark-name>
-   ```
-4. **Open the PR with an explicit `--head`:**
-   ```bash
-   gh pr create --head <bookmark-name> --title "<title>" --body "<body>"
-   ```
-   *(On this devpod, invoke `/usr/local/bin/gh` explicitly. If `gh pr edit` fails on deprecated `projectCards` GraphQL fields, use `gh api --method PATCH repos/dtavana/3d-print-queue/pulls/<num>`.)*
-5. **Attach UI screenshots** (Section 3) for any frontend-visible change.
-6. **Monitor CI checks and report the PR URL:**
-   ```bash
-   gh pr checks --watch
-   ```
+- **Devpod `gh` notes:** Invoke `/usr/local/bin/gh` explicitly. If `gh pr edit` fails on deprecated `projectCards` GraphQL fields, use `/usr/local/bin/gh api --method PATCH repos/dtavana/3d-print-queue/pulls/<num>`.
 
 ---
 
 ## 6. Autonomous Issue-to-PR Workflow
 
-Autonomous agents follow the reusable `issue-teamwork` skill in `dtavana/haki` (`skills/issue-teamwork/SKILL.md`), executed continuously by the supervised `issue-teamwork` service (`devpod-issue-teamwork`) on the devpod using four GitHub labels:
-
-| Label | Meaning |
-| :--- | :--- |
-| `agent-ready` | Issue is scoped and ready for autonomous agent pickup |
-| `in-progress` | Agent has claimed the issue and is actively implementing it |
-| `needs-clarification` | Agent posted open questions or blockers on the issue; re-add `agent-ready` once answered |
-| `in-review` | Linked PR is open and awaiting human review |
-
-### Tiered Multi-Subagent Pipeline
-
-1. **Triage & Architect (`pro`, read-only):** Reads the issue, comments, and codebase; either writes numbered questions (triggering `agent-ready` → `needs-clarification`) or produces an Implementation Brief with exact contracts, tests, and required UI screenshot states.
-2. **Implementer (`flash`, isolated workspace from `main@origin`):** Implements strictly from the brief, adds tests, and runs all applicable Section 2 quality gates.
-3. **Visual QA / Screenshotter (`flash`, when `frontend/**` changes):** Captures mocked Playwright PNGs using placeholder data only for every UI state in the brief.
-4. **Verifier & Red-Teamer (`pro`, read-only):** Adversarially reviews the diff, security/edge cases, test integrity, and every captured PNG. Returns `PASS` or numbered blocking defects.
-5. **Fix Loop & Shipper (`flash` r1–r2 → `pro` r3):** Fixes defects and re-verifies (max 3 rounds; otherwise posts blocker + swaps to `needs-clarification`). On `PASS`, uploads PNGs to `pr-assets`, pushes `issue-<num>-<slug>`, opens a PR with `Closes #<num>`, watches CI, and swaps `in-progress` → `in-review`.
-
-### Rules
-
-- **Concurrency:** Work on at most **2** issues in parallel. Skip any issue that already has an open linked PR or `in-progress` label.
-- **Isolation:** Start every issue in its own isolated workspace rooted at `main@origin` so concurrent agents never collide or disturb the primary working copy.
-- **Branch & PR linking:** Push a dedicated bookmark named `issue-<num>-<slug>` and include `Closes #<num>` in the PR description so GitHub links the PR to the issue and closes it on merge. Include ``Conversation: `conversation://<id>` `` in PR footers and issue comments.
-- **Clarification protocol:** When an issue is ambiguous or missing product/API decisions, comment concise numbered questions on the GitHub issue with ``Conversation: `conversation://<id>` ``, swap `agent-ready` → `needs-clarification`, and stop work on that issue until answered.
-- **Verification:** Run all applicable quality gates (Section 2) and attach `pr-assets` screenshots (Section 3) for any `frontend/**` changes before marking the issue `in-review`.
+Autonomous issue pickup is driven by the `issue-teamwork` skill (`dtavana/haki`, `skills/issue-teamwork/SKILL.md`) via the supervised `issue-teamwork` service (`devpod-issue-teamwork`) on the devpod. Load that skill when triaging or executing `agent-ready` issues; apply Sections 2–5 of this file for repo-specific checks, screenshots, and `gh` caveats.
