@@ -12,8 +12,67 @@ use sqlx::PgPool;
 use tokio::sync::{broadcast, watch, RwLock};
 
 use crate::db;
-use crate::matching::normalize_hex_color;
+use crate::matching::{normalize_hex_color, normalize_job_token};
 use crate::models::{AmsTray, PrinterLiveState, PrinterRecord, ServerEvent};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JobTransitionResult {
+    pub try_start: bool,
+    pub try_finish: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct JobTransitionTracker {
+    prev_gcode_state: Option<String>,
+    last_start_signature: Option<(Option<String>, Option<String>)>,
+}
+
+fn normalized_non_empty(raw: Option<&str>) -> Option<String> {
+    raw.map(normalize_job_token).filter(|s| !s.is_empty())
+}
+
+impl JobTransitionTracker {
+    pub fn observe(
+        &mut self,
+        curr_gcode_state: Option<&str>,
+        subtask_name: Option<&str>,
+        gcode_file: Option<&str>,
+    ) -> JobTransitionResult {
+        let prev = self.prev_gcode_state.as_deref();
+        let is_active = matches!(curr_gcode_state, Some("PREPARE" | "RUNNING"));
+        let is_paused = matches!(curr_gcode_state, Some("PAUSE"));
+
+        let try_finish = matches!(
+            (prev, curr_gcode_state),
+            (Some("RUNNING" | "PREPARE"), Some("FINISH"))
+        );
+
+        let mut try_start = false;
+        if is_active {
+            let sig = (
+                normalized_non_empty(subtask_name),
+                normalized_non_empty(gcode_file),
+            );
+            if sig.0.is_some() || sig.1.is_some() {
+                let was_active_or_paused = matches!(prev, Some("PREPARE" | "RUNNING" | "PAUSE"));
+                let signature_changed = self.last_start_signature.as_ref() != Some(&sig);
+                if !was_active_or_paused || signature_changed {
+                    try_start = true;
+                    self.last_start_signature = Some(sig);
+                }
+            }
+        } else if !is_paused {
+            self.last_start_signature = None;
+        }
+
+        self.prev_gcode_state = curr_gcode_state.map(str::to_string);
+
+        JobTransitionResult {
+            try_start,
+            try_finish,
+        }
+    }
+}
 
 /// Scoped TLS verifier used strictly for connecting to configured Bambu Lab
 /// printers on the local LAN (port 8883), which present self-signed certs.
@@ -171,7 +230,7 @@ impl MqttManager {
 
                 let opts = build_mqtt_options(&printer, "live");
                 let (client, mut eventloop) = AsyncClient::new(opts, 32);
-                let mut prev_gcode_state: Option<String> = None;
+                let mut tracker = JobTransitionTracker::default();
 
                 let subscribe_client = client.clone();
                 let r_topic = report_topic.clone();
@@ -212,32 +271,42 @@ impl MqttManager {
                                 }
                                 Ok(Event::Incoming(Packet::Publish(p))) if p.topic == report_topic => {
                                     if let Ok(json) = serde_json::from_slice::<Value>(&p.payload) {
-                                        let (finished_job, snapshot) = {
+                                        let (transition, job_info, snapshot) = {
                                             let mut map = states.write().await;
                                             let st = map.entry(printer.id.clone()).or_insert_with(|| PrinterLiveState::offline(printer.id.clone()));
                                             merge_bambu_report(st, &json);
-                                            let curr = st.gcode_state.clone();
-                                            let transitioned_to_finish = matches!(
-                                                (prev_gcode_state.as_deref(), curr.as_deref()),
-                                                (Some("RUNNING") | Some("PREPARE"), Some("FINISH"))
+                                            let transition = tracker.observe(
+                                                st.gcode_state.as_deref(),
+                                                st.subtask_name.as_deref(),
+                                                st.gcode_file.as_deref(),
                                             );
-                                            prev_gcode_state = curr;
                                             (
-                                                if transitioned_to_finish {
-                                                    Some((st.subtask_name.clone(), st.gcode_file.clone()))
-                                                } else {
-                                                    None
-                                                },
+                                                transition,
+                                                (st.subtask_name.clone(), st.gcode_file.clone()),
                                                 st.clone(),
                                             )
                                         };
                                         let _ = events_tx.send(ServerEvent::PrinterState { state: Box::new(snapshot) });
-                                        if let Some((subtask, gcode)) = finished_job {
+                                        if transition.try_start {
+                                            if let Ok(true) = db::record_print_start(
+                                                &pool,
+                                                &printer.id,
+                                                job_info.0.as_deref(),
+                                                job_info.1.as_deref(),
+                                            )
+                                            .await
+                                            {
+                                                let _ = events_tx.send(ServerEvent::QueueUpdated {
+                                                    reason: "print_started".to_string(),
+                                                });
+                                            }
+                                        }
+                                        if transition.try_finish {
                                             if let Ok(true) = db::record_print_completion(
                                                 &pool,
                                                 &printer.id,
-                                                subtask.as_deref(),
-                                                gcode.as_deref(),
+                                                job_info.0.as_deref(),
+                                                job_info.1.as_deref(),
                                             )
                                             .await
                                             {
@@ -724,5 +793,207 @@ mod tests {
             merge_bambu_report(&mut state, &report);
             assert_eq!(state.ams_humidity_raw, Some(58));
         }
+    }
+
+    #[test]
+    fn tracker_emits_start_on_entering_active_states_and_dedups_repeated_ticks() {
+        let mut tracker = JobTransitionTracker::default();
+        assert_eq!(
+            tracker.observe(Some("IDLE"), None, None),
+            JobTransitionResult::default()
+        );
+        assert_eq!(
+            tracker.observe(Some("PREPARE"), Some("Widget.3mf"), None),
+            JobTransitionResult {
+                try_start: true,
+                try_finish: false,
+            }
+        );
+        // Repeated PREPARE / RUNNING with same signature does not re-emit
+        assert_eq!(
+            tracker.observe(Some("PREPARE"), Some("Widget.3mf"), None),
+            JobTransitionResult::default()
+        );
+        assert_eq!(
+            tracker.observe(Some("RUNNING"), Some("Widget"), None),
+            JobTransitionResult::default()
+        );
+
+        // New job starting from IDLE -> RUNNING
+        let mut tracker = JobTransitionTracker::default();
+        assert_eq!(
+            tracker.observe(Some("IDLE"), None, None),
+            JobTransitionResult::default()
+        );
+        assert_eq!(
+            tracker.observe(Some("RUNNING"), Some("Bracket"), None),
+            JobTransitionResult {
+                try_start: true,
+                try_finish: false,
+            }
+        );
+
+        // FINISH -> PREPARE
+        assert_eq!(
+            tracker.observe(Some("FINISH"), Some("Bracket"), None),
+            JobTransitionResult {
+                try_start: false,
+                try_finish: true,
+            }
+        );
+        assert_eq!(
+            tracker.observe(Some("PREPARE"), Some("SecondPart"), None),
+            JobTransitionResult {
+                try_start: true,
+                try_finish: false,
+            }
+        );
+
+        // FAILED -> RUNNING
+        assert_eq!(
+            tracker.observe(Some("FAILED"), Some("SecondPart"), None),
+            JobTransitionResult::default()
+        );
+        assert_eq!(
+            tracker.observe(Some("RUNNING"), Some("ThirdPart"), None),
+            JobTransitionResult {
+                try_start: true,
+                try_finish: false,
+            }
+        );
+
+        // None -> RUNNING on startup/reconnect
+        let mut reconnect = JobTransitionTracker::default();
+        assert_eq!(
+            reconnect.observe(Some("RUNNING"), Some("InFlight"), None),
+            JobTransitionResult {
+                try_start: true,
+                try_finish: false,
+            }
+        );
+    }
+
+    #[test]
+    fn tracker_handles_delayed_name_on_prepare_and_pause_resume() {
+        let mut tracker = JobTransitionTracker::default();
+
+        // Empty name in PREPARE skips start, then RUNNING with new name triggers once
+        assert_eq!(
+            tracker.observe(Some("PREPARE"), Some("   "), None),
+            JobTransitionResult::default()
+        );
+        assert_eq!(
+            tracker.observe(
+                Some("RUNNING"),
+                Some("fit_test_coupon_v5_fast_P2S_PLA.3mf"),
+                Some("/data/Metadata/plate_1.gcode"),
+            ),
+            JobTransitionResult {
+                try_start: true,
+                try_finish: false,
+            }
+        );
+        assert_eq!(
+            tracker.observe(
+                Some("RUNNING"),
+                Some("fit_test_coupon_v5_fast_P2S_PLA.3mf"),
+                Some("/data/Metadata/plate_1.gcode"),
+            ),
+            JobTransitionResult::default()
+        );
+
+        // PREPARE with stale name -> RUNNING with new name triggers once for the new signature
+        let mut delayed = JobTransitionTracker::default();
+        assert_eq!(
+            delayed.observe(Some("PREPARE"), Some("OldJob"), None),
+            JobTransitionResult {
+                try_start: true,
+                try_finish: false,
+            }
+        );
+        assert_eq!(
+            delayed.observe(Some("RUNNING"), Some("NewJob"), None),
+            JobTransitionResult {
+                try_start: true,
+                try_finish: false,
+            }
+        );
+        assert_eq!(
+            delayed.observe(Some("RUNNING"), Some("NewJob"), None),
+            JobTransitionResult::default()
+        );
+
+        // PAUSE -> RUNNING with same signature does not re-emit start
+        assert_eq!(
+            delayed.observe(Some("PAUSE"), Some("NewJob"), None),
+            JobTransitionResult::default()
+        );
+        assert_eq!(
+            delayed.observe(Some("RUNNING"), Some("NewJob"), None),
+            JobTransitionResult::default()
+        );
+    }
+
+    #[test]
+    fn tracker_preserves_finish_rules_and_resets_signature_across_runs() {
+        // None -> FINISH, IDLE -> FINISH, FAILED -> FINISH do not emit finish
+        for initial in [None, Some("IDLE"), Some("FAILED")] {
+            let mut tracker = JobTransitionTracker::default();
+            if let Some(state) = initial {
+                assert_eq!(
+                    tracker.observe(Some(state), Some("Job"), None),
+                    JobTransitionResult::default()
+                );
+            }
+            assert_eq!(
+                tracker.observe(Some("FINISH"), Some("Job"), None),
+                JobTransitionResult::default()
+            );
+        }
+
+        // PREPARE -> FINISH emits finish
+        let mut prep_finish = JobTransitionTracker::default();
+        assert_eq!(
+            prep_finish.observe(Some("PREPARE"), Some("Job"), None),
+            JobTransitionResult {
+                try_start: true,
+                try_finish: false,
+            }
+        );
+        assert_eq!(
+            prep_finish.observe(Some("FINISH"), Some("Job"), None),
+            JobTransitionResult {
+                try_start: false,
+                try_finish: true,
+            }
+        );
+
+        // RUNNING -> FINISH -> IDLE -> PREPARE with same filename re-emits start
+        let mut multi_run = JobTransitionTracker::default();
+        assert_eq!(
+            multi_run.observe(Some("RUNNING"), Some("Repeatable.3mf"), None),
+            JobTransitionResult {
+                try_start: true,
+                try_finish: false,
+            }
+        );
+        assert_eq!(
+            multi_run.observe(Some("FINISH"), Some("Repeatable.3mf"), None),
+            JobTransitionResult {
+                try_start: false,
+                try_finish: true,
+            }
+        );
+        assert_eq!(
+            multi_run.observe(Some("IDLE"), Some("Repeatable.3mf"), None),
+            JobTransitionResult::default()
+        );
+        assert_eq!(
+            multi_run.observe(Some("PREPARE"), Some("Repeatable.3mf"), None),
+            JobTransitionResult {
+                try_start: true,
+                try_finish: false,
+            }
+        );
     }
 }

@@ -201,6 +201,160 @@ pub fn evaluate_item_match(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobMatchCandidate {
+    pub id: String,
+    pub title: String,
+    pub stage: String,
+    pub printer_id: Option<String>,
+    pub filenames: Vec<String>,
+    pub plate_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobMatchSource {
+    Title,
+    Filename,
+    PlateName,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobMatchResult {
+    pub item_id: String,
+    pub source: JobMatchSource,
+}
+
+const KNOWN_MODEL_EXTENSIONS: [&str; 5] = [".3mf", ".gcode", ".stl", ".step", ".stp"];
+
+pub fn normalize_job_token(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let basename = trimmed.rsplit(['/', '\\']).next().unwrap_or("");
+    let mut stem = basename;
+    loop {
+        let lower = stem.to_ascii_lowercase();
+        if let Some(ext) = KNOWN_MODEL_EXTENSIONS.iter().find(|e| lower.ends_with(*e)) {
+            stem = &stem[..stem.len() - ext.len()];
+        } else {
+            break;
+        }
+    }
+
+    stem.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn is_generic_plate_name(normalized: &str) -> bool {
+    let Some(rest) = normalized.strip_prefix("plate ") else {
+        return false;
+    };
+    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn token_match_kind(needle: &str, candidate: &str) -> Option<u8> {
+    if needle.is_empty() || candidate.is_empty() {
+        return None;
+    }
+    if needle == candidate {
+        Some(0)
+    } else if needle.chars().count() >= 3
+        && candidate.chars().count() >= 3
+        && (needle.contains(candidate) || candidate.contains(needle))
+    {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+type JobMatchKey = (u8, u8, u8, u8, u8);
+
+pub fn match_job_to_item(
+    candidates: &[JobMatchCandidate],
+    printer_id: &str,
+    subtask_name: Option<&str>,
+    gcode_file: Option<&str>,
+) -> Option<JobMatchResult> {
+    let mut needles: Vec<(u8, String)> = Vec::with_capacity(2);
+    if let Some(norm) = subtask_name
+        .map(normalize_job_token)
+        .filter(|s| !s.is_empty())
+    {
+        needles.push((0, norm));
+    }
+    if let Some(norm) = gcode_file
+        .map(normalize_job_token)
+        .filter(|s| !s.is_empty() && !is_generic_plate_name(s))
+    {
+        needles.push((1, norm));
+    }
+    if needles.is_empty() {
+        return None;
+    }
+
+    let mut best: Option<(JobMatchKey, JobMatchResult)> = None;
+
+    for candidate in candidates {
+        let printer_affinity_rank: u8 = if candidate.printer_id.as_deref() == Some(printer_id) {
+            0
+        } else if candidate.printer_id.is_none() {
+            1
+        } else {
+            2
+        };
+        let stage_rank: u8 = if candidate.stage == "printing" { 0 } else { 1 };
+
+        let title_norm = normalize_job_token(&candidate.title);
+        let filename_norms: Vec<String> = candidate
+            .filenames
+            .iter()
+            .map(|f| normalize_job_token(f))
+            .filter(|s| !s.is_empty())
+            .collect();
+        let plate_norms: Vec<String> = candidate
+            .plate_names
+            .iter()
+            .map(|p| normalize_job_token(p))
+            .filter(|s| !s.is_empty() && !is_generic_plate_name(s))
+            .collect();
+
+        let mut consider = |source: JobMatchSource, source_rank: u8, field_norm: &str| {
+            for (needle_rank, needle) in &needles {
+                if let Some(match_kind_rank) = token_match_kind(needle, field_norm) {
+                    let key = (
+                        printer_affinity_rank,
+                        stage_rank,
+                        source_rank,
+                        match_kind_rank,
+                        *needle_rank,
+                    );
+                    if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
+                        best = Some((
+                            key,
+                            JobMatchResult {
+                                item_id: candidate.id.clone(),
+                                source,
+                            },
+                        ));
+                    }
+                }
+            }
+        };
+
+        consider(JobMatchSource::Title, 0, &title_norm);
+        for fname_norm in &filename_norms {
+            consider(JobMatchSource::Filename, 1, fname_norm);
+        }
+        for plate_norm in &plate_norms {
+            consider(JobMatchSource::PlateName, 2, plate_norm);
+        }
+    }
+
+    best.map(|(_, result)| result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +434,264 @@ mod tests {
         assert_eq!(normalize_hex_color("ff00aaFF").as_deref(), Some("#FF00AA"));
         assert_eq!(normalize_hex_color("#00ff00").as_deref(), Some("#00FF00"));
         assert_eq!(normalize_hex_color("invalid"), None);
+    }
+
+    fn candidate(
+        id: &str,
+        title: &str,
+        stage: &str,
+        printer_id: Option<&str>,
+        filenames: &[&str],
+        plate_names: &[&str],
+    ) -> JobMatchCandidate {
+        JobMatchCandidate {
+            id: id.to_string(),
+            title: title.to_string(),
+            stage: stage.to_string(),
+            printer_id: printer_id.map(str::to_string),
+            filenames: filenames.iter().map(|s| s.to_string()).collect(),
+            plate_names: plate_names.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn normalizes_job_tokens_extensions_paths_and_punctuation() {
+        assert_eq!(
+            normalize_job_token("fit_test_coupon_v5_fast_P2S_PLA.3mf"),
+            "fit test coupon v5 fast p2s pla"
+        );
+        assert_eq!(
+            normalize_job_token("Fit-Test Coupon (v5)"),
+            "fit test coupon v5"
+        );
+        assert_eq!(
+            normalize_job_token("Gridfinity Bin_plate_1"),
+            "gridfinity bin plate 1"
+        );
+        assert_eq!(
+            normalize_job_token("/data/Metadata/plate_1.gcode"),
+            "plate 1"
+        );
+        assert_eq!(normalize_job_token(r"C:\Jobs\foo.gcode.3mf"), "foo");
+        assert_eq!(normalize_job_token("  bracket.STEP  "), "bracket");
+    }
+
+    #[test]
+    fn matches_3mf_filename_when_card_title_is_human_readable() {
+        let items = vec![candidate(
+            "item-1",
+            "Tolerance Gauge",
+            "ready",
+            None,
+            &["fit_test_coupon_v5_fast_P2S_PLA.3mf"],
+            &["Plate 1"],
+        )];
+
+        for subtask in [
+            "fit_test_coupon_v5_fast_P2S_PLA.3mf",
+            "fit_test_coupon_v5_fast_P2S_PLA",
+            "fit_test_coupon_v5_fast_P2S_PLA_plate_1.gcode.3mf",
+        ] {
+            let res = match_job_to_item(&items, "p1", Some(subtask), None).unwrap();
+            assert_eq!(res.item_id, "item-1");
+            assert_eq!(res.source, JobMatchSource::Filename);
+        }
+    }
+
+    #[test]
+    fn matches_custom_plate_name_and_ignores_generic_plates() {
+        let items = vec![
+            candidate(
+                "item-generic",
+                "Unrelated Project",
+                "ready",
+                None,
+                &[],
+                &["Plate 1", "Plate 2", "Plate 12"],
+            ),
+            candidate(
+                "item-custom",
+                "Modular Enclosure",
+                "ready",
+                None,
+                &[],
+                &["Plate 1", "Electronics Cover"],
+            ),
+        ];
+
+        assert!(is_generic_plate_name("plate 1"));
+        assert!(is_generic_plate_name("plate 12"));
+        assert!(!is_generic_plate_name("gridfinity bin plate 1"));
+        assert!(!is_generic_plate_name("electronics cover"));
+
+        // Generic gcode_file alone must not match generic Plate 1
+        assert_eq!(
+            match_job_to_item(&items, "p1", None, Some("/data/Metadata/plate_1.gcode")),
+            None
+        );
+
+        // Generic subtask_name must not match generic Plate 1
+        assert_eq!(match_job_to_item(&items, "p1", Some("Plate 1"), None), None);
+
+        // Custom plate name matches
+        let res = match_job_to_item(&items, "p1", Some("Electronics Cover"), None).unwrap();
+        assert_eq!(res.item_id, "item-custom");
+        assert_eq!(res.source, JobMatchSource::PlateName);
+
+        // Title containing "plate 1" alongside model name still matches
+        let titled = vec![candidate(
+            "item-grid",
+            "Gridfinity Bin_plate_1",
+            "ready",
+            None,
+            &[],
+            &[],
+        )];
+        let res = match_job_to_item(&titled, "p1", Some("Gridfinity Bin_plate_1"), None).unwrap();
+        assert_eq!(res.item_id, "item-grid");
+        assert_eq!(res.source, JobMatchSource::Title);
+    }
+
+    #[test]
+    fn prioritizes_title_over_filename_over_plate_name() {
+        let plate_item = candidate(
+            "by-plate",
+            "Alpha",
+            "ready",
+            Some("p1"),
+            &[],
+            &["Widget Bracket"],
+        );
+        let file_item = candidate(
+            "by-file",
+            "Beta",
+            "ready",
+            Some("p1"),
+            &["widget_bracket.3mf"],
+            &[],
+        );
+        let title_item = candidate("by-title", "Widget Bracket", "ready", Some("p1"), &[], &[]);
+
+        let res = match_job_to_item(
+            &[plate_item.clone(), file_item.clone(), title_item],
+            "p1",
+            Some("Widget Bracket"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(res.item_id, "by-title");
+        assert_eq!(res.source, JobMatchSource::Title);
+
+        let res = match_job_to_item(&[plate_item, file_item], "p1", Some("Widget Bracket"), None)
+            .unwrap();
+        assert_eq!(res.item_id, "by-file");
+        assert_eq!(res.source, JobMatchSource::Filename);
+    }
+
+    #[test]
+    fn prioritizes_printer_affinity_and_printing_stage() {
+        let other_printer_printing = candidate(
+            "other-printing",
+            "Widget Bracket",
+            "printing",
+            Some("p2"),
+            &[],
+            &[],
+        );
+        let unassigned_ready = candidate(
+            "unassigned-ready",
+            "Widget Bracket",
+            "ready",
+            None,
+            &[],
+            &[],
+        );
+        let target_ready = candidate(
+            "target-ready",
+            "Other Title",
+            "ready",
+            Some("p1"),
+            &["widget_bracket.3mf"],
+            &[],
+        );
+        let target_printing = candidate(
+            "target-printing",
+            "Third Title",
+            "printing",
+            Some("p1"),
+            &[],
+            &["Widget Bracket"],
+        );
+
+        // Reporting printer beats unassigned and other printer; printing beats ready
+        let res = match_job_to_item(
+            &[
+                other_printer_printing.clone(),
+                unassigned_ready.clone(),
+                target_ready.clone(),
+                target_printing,
+            ],
+            "p1",
+            Some("Widget Bracket"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(res.item_id, "target-printing");
+
+        // Reporting printer ready beats unassigned & other printer even via filename
+        let res = match_job_to_item(
+            &[
+                other_printer_printing.clone(),
+                unassigned_ready.clone(),
+                target_ready,
+            ],
+            "p1",
+            Some("Widget Bracket"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(res.item_id, "target-ready");
+
+        // Unassigned beats other printer
+        let res = match_job_to_item(
+            &[other_printer_printing, unassigned_ready],
+            "p1",
+            Some("Widget Bracket"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(res.item_id, "unassigned-ready");
+    }
+
+    #[test]
+    fn falls_back_to_gcode_file_when_subtask_empty_and_rejects_short_substrings() {
+        let items = vec![candidate(
+            "item-1",
+            "Filament Stand",
+            "ready",
+            None,
+            &["spool_holder_v2.3mf"],
+            &[],
+        )];
+
+        // Empty or whitespace subtask_name falls back to gcode_file
+        let res = match_job_to_item(
+            &items,
+            "p1",
+            Some("   "),
+            Some("/data/spool_holder_v2.gcode"),
+        )
+        .unwrap();
+        assert_eq!(res.item_id, "item-1");
+        assert_eq!(res.source, JobMatchSource::Filename);
+
+        // Short (< 3 chars) non-exact substring queries must not match
+        assert_eq!(match_job_to_item(&items, "p1", Some("sp"), None), None);
+        assert_eq!(match_job_to_item(&items, "p1", Some(""), None), None);
+
+        // Exact 2-char match still works if title itself is 2 chars
+        let two_char = vec![candidate("item-2", "v2", "ready", None, &[], &[])];
+        let res = match_job_to_item(&two_char, "p1", Some("v2"), None).unwrap();
+        assert_eq!(res.item_id, "item-2");
     }
 }
