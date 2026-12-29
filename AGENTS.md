@@ -111,3 +111,24 @@ This repository uses **Jujutsu (`jj`)** colocated with Git. Always pass `--no-pa
    ```bash
    gh pr checks --watch
    ```
+
+---
+
+## 6. Autonomous Issue-to-PR Workflow
+
+Autonomous agents follow the reusable `issue-teamwork` skill in `dtavana/haki` (`skills/issue-teamwork/SKILL.md`) using four GitHub labels:
+
+| Label | Meaning |
+| :--- | :--- |
+| `agent-ready` | Issue is scoped and ready for autonomous agent pickup |
+| `in-progress` | Agent has claimed the issue and is actively implementing it |
+| `needs-clarification` | Agent posted open questions on the issue; re-add `agent-ready` once answered |
+| `in-review` | Linked PR is open and awaiting human review |
+
+### Rules
+
+- **Concurrency:** Work on at most **2** issues in parallel. Skip any issue that already has an open linked PR or `in-progress` label.
+- **Isolation:** Start every issue in its own isolated workspace rooted at `main@origin` so concurrent agents never collide or disturb the primary working copy.
+- **Branch & PR linking:** Push a dedicated bookmark named `issue-<num>-<slug>` and include `Closes #<num>` in the PR description so GitHub links the PR to the issue and closes it on merge. Include ``Conversation: `conversation://<id>` `` in PR footers and issue comments.
+- **Clarification protocol:** When an issue is ambiguous or missing product/API decisions, comment concise numbered questions on the GitHub issue with ``Conversation: `conversation://<id>` ``, swap `agent-ready` → `needs-clarification`, and stop work on that issue until answered.
+- **Verification:** Run all applicable quality gates (Section 2) and attach `pr-assets` screenshots (Section 3) for any `frontend/**` changes before marking the issue `in-review`.
