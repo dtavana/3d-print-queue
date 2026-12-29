@@ -1,6 +1,7 @@
 mod api;
 mod config;
 mod db;
+mod demo;
 mod error;
 mod matching;
 mod mcp;
@@ -35,9 +36,20 @@ async fn main() -> anyhow::Result<()> {
     let config = AppConfig::from_env()?;
     let pool = db::init_pool(&config.database_url).await?;
     let storage = BlobStore::from_config(&config)?;
+    if config.demo_mode {
+        demo::seed_if_empty(&pool, &storage).await?;
+    }
     let (events_tx, _) = broadcast::channel::<ServerEvent>(128);
     let mqtt = MqttManager::new(pool.clone(), events_tx.clone());
     mqtt.start_all().await;
+    if config.demo_mode {
+        if let Ok(printers) = db::list_printers(&pool).await {
+            if let Some(first) = printers.into_iter().next() {
+                mqtt.inject_demo_state(demo::build_demo_live_state(first.id))
+                    .await;
+            }
+        }
+    }
 
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));
     let state = AppState {

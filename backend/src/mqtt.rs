@@ -185,6 +185,13 @@ impl MqttManager {
         self.states.read().await.clone()
     }
 
+    pub async fn inject_demo_state(&self, state: PrinterLiveState) {
+        self.states
+            .write()
+            .await
+            .insert(state.printer_id.clone(), state);
+    }
+
     pub async fn get_primary_ams(&self) -> (Vec<AmsTray>, Option<AmsTray>) {
         let states = self.states.read().await;
         let first_online = states
