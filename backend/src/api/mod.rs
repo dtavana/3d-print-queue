@@ -503,6 +503,14 @@ fn is_valid_host_authority(host: &str) -> bool {
             .any(|c| c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#' | '@'))
 }
 
+/// Resolves the origin used for signed upload URLs.
+///
+/// Intentionally prefers the incoming MCP request's `X-Forwarded-Host` / `Host`
+/// (and `X-Forwarded-Proto`) over `PUBLIC_BASE_URL` so uploads hit the same origin
+/// the client reached `/mcp` on (e.g., an internal LAN/Tailscale host to avoid
+/// public proxy limits, or the public host automatically when off-LAN). By contrast,
+/// `resolve_base_url` (used for Bambu Studio links) prefers `PUBLIC_BASE_URL` so
+/// desktop Studio clients can always fetch the signed download.
 pub(crate) fn resolve_upload_base_url(state: &AppState, headers: &HeaderMap) -> String {
     let forwarded_host = headers
         .get("x-forwarded-host")

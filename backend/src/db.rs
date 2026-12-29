@@ -3,7 +3,9 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::matching::evaluate_item_match;
+use crate::matching::{delta_e_76, evaluate_item_match, normalize_material};
+
+const FILAMENT_COLOR_MATCH_DELTA_E: f64 = 18.0;
 use crate::models::{
     AmsTray, CreateItemRequest, CreatePrinterRequest, FilamentInput, ItemFilamentResponse,
     ItemFileResponse, ItemPlateResponse, ItemPriority, ItemStage, PrintItemResponse,
@@ -304,17 +306,8 @@ pub async fn get_item(
     let tags_json: String = row.get("tags_json");
     let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
     let thumb_path: Option<String> = row.get("thumbnail_path");
-    let item_level_filaments: Vec<ItemFilamentResponse> = filaments
-        .iter()
-        .filter(|f| f.plate_id.is_none())
-        .cloned()
-        .collect();
-    let match_input = if item_level_filaments.is_empty() {
-        &filaments
-    } else {
-        &item_level_filaments
-    };
-    let ams_match = evaluate_item_match(match_input, trays, external_spool);
+    let match_input = select_filaments_for_ams_match(&filaments);
+    let ams_match = evaluate_item_match(&match_input, trays, external_spool);
 
     Ok(Some(PrintItemResponse {
         id: row.get("id"),
@@ -631,6 +624,69 @@ pub async fn update_plate(
     Ok(true)
 }
 
+fn filament_colors_match(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(hex_a), Some(hex_b)) => {
+            hex_a.eq_ignore_ascii_case(hex_b)
+                || delta_e_76(hex_a, hex_b)
+                    .map(|d| d <= FILAMENT_COLOR_MATCH_DELTA_E)
+                    .unwrap_or(false)
+        }
+        _ => true,
+    }
+}
+
+fn find_matching_manual_color_name(
+    manual_rows: &[(String, Option<String>, Option<String>)],
+    material: &str,
+    color_hex: Option<&str>,
+) -> Option<String> {
+    let target_mat = normalize_material(material);
+    manual_rows.iter().find_map(|(mat, hex, name)| {
+        let trimmed = name.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+        if normalize_material(mat) == target_mat && filament_colors_match(hex.as_deref(), color_hex)
+        {
+            Some(trimmed.to_string())
+        } else {
+            None
+        }
+    })
+}
+
+fn select_filaments_for_ams_match(filaments: &[ItemFilamentResponse]) -> Vec<ItemFilamentResponse> {
+    let item_level: Vec<ItemFilamentResponse> = filaments
+        .iter()
+        .filter(|f| f.plate_id.is_none())
+        .cloned()
+        .collect();
+    let base = if item_level.is_empty() {
+        filaments.to_vec()
+    } else {
+        item_level
+    };
+
+    let three_mf_rows: Vec<(String, Option<String>)> = base
+        .iter()
+        .filter(|f| f.source == "3mf")
+        .map(|f| (normalize_material(&f.material), f.color_hex.clone()))
+        .collect();
+    if three_mf_rows.is_empty() {
+        return base;
+    }
+
+    base.into_iter()
+        .filter(|f| {
+            if f.source != "manual" {
+                return true;
+            }
+            let mat = normalize_material(&f.material);
+            !three_mf_rows.iter().any(|(tm_mat, tm_hex)| {
+                *tm_mat == mat && filament_colors_match(f.color_hex.as_deref(), tm_hex.as_deref())
+            })
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn record_uploaded_file(
     pool: &PgPool,
@@ -698,35 +754,43 @@ pub async fn record_uploaded_file(
             .bind(plate.filament_grams)
             .execute(pool)
             .await?;
+        }
 
-            for fil in &plate.filaments {
+        if !parsed.filaments.is_empty() {
+            let manual_rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query(
+                "SELECT material, color_hex, color_name FROM item_filaments WHERE item_id = $1 AND source = 'manual'",
+            )
+            .bind(item_id)
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .map(|r| (r.get("material"), r.get("color_hex"), r.get("color_name")))
+            .collect();
+
+            sqlx::query("DELETE FROM item_filaments WHERE item_id = $1 AND source = 'manual'")
+                .bind(item_id)
+                .execute(pool)
+                .await?;
+
+            for fil in &parsed.filaments {
+                let color_name = find_matching_manual_color_name(
+                    &manual_rows,
+                    &fil.material,
+                    fil.color_hex.as_deref(),
+                );
                 sqlx::query(
                     "INSERT INTO item_filaments (id, item_id, plate_id, material, color_hex, color_name, grams, source)
-                     VALUES ($1, $2, $3, $4, $5, NULL, $6, '3mf')",
+                     VALUES ($1, $2, NULL, $3, $4, $5, $6, '3mf')",
                 )
                 .bind(Uuid::new_v4().to_string())
                 .bind(item_id)
-                .bind(&plate_id)
                 .bind(&fil.material)
                 .bind(&fil.color_hex)
+                .bind(color_name)
                 .bind(fil.grams)
                 .execute(pool)
                 .await?;
             }
-        }
-
-        for fil in &parsed.filaments {
-            sqlx::query(
-                "INSERT INTO item_filaments (id, item_id, plate_id, material, color_hex, color_name, grams, source)
-                 VALUES ($1, $2, NULL, $3, $4, NULL, $5, '3mf')",
-            )
-            .bind(Uuid::new_v4().to_string())
-            .bind(item_id)
-            .bind(&fil.material)
-            .bind(&fil.color_hex)
-            .bind(fil.grams)
-            .execute(pool)
-            .await?;
         }
 
         sqlx::query(
@@ -870,6 +934,100 @@ mod tests {
         assert_eq!(normalize_serial("22e8aj5a2201465\n"), "22E8AJ5A2201465");
         assert_eq!(normalize_serial("01P00A123456789"), "01P00A123456789");
         assert_eq!(normalize_serial("   "), "");
+    }
+
+    fn test_filament(
+        id: &str,
+        plate_id: Option<&str>,
+        material: &str,
+        color_hex: Option<&str>,
+        source: &str,
+    ) -> ItemFilamentResponse {
+        ItemFilamentResponse {
+            id: id.to_string(),
+            item_id: "item-1".to_string(),
+            plate_id: plate_id.map(str::to_string),
+            material: material.to_string(),
+            color_hex: color_hex.map(str::to_string),
+            color_name: None,
+            grams: Some(25.0),
+            source: source.to_string(),
+        }
+    }
+
+    #[test]
+    fn find_matching_manual_color_name_matches_material_and_color() {
+        let manual = vec![
+            (
+                "PLA Basic".to_string(),
+                Some("#111111".to_string()),
+                Some("Matte Black".to_string()),
+            ),
+            (
+                "PETG".to_string(),
+                Some("#FF0000".to_string()),
+                Some("Signal Red".to_string()),
+            ),
+            ("TPU".to_string(), None, Some("   ".to_string())),
+        ];
+
+        assert_eq!(
+            find_matching_manual_color_name(&manual, "PLA", Some("#151515")).as_deref(),
+            Some("Matte Black")
+        );
+        assert_eq!(
+            find_matching_manual_color_name(&manual, "PLA", None).as_deref(),
+            Some("Matte Black")
+        );
+        assert_eq!(
+            find_matching_manual_color_name(&manual, "PETG", Some("#0000FF")),
+            None
+        );
+        assert_eq!(
+            find_matching_manual_color_name(&manual, "TPU", Some("#00FF00")),
+            None
+        );
+    }
+
+    #[test]
+    fn select_filaments_for_ams_match_deduplicates_legacy_rows() {
+        let filaments = vec![
+            test_filament("f-manual-dup", None, "PLA Basic", Some("#151515"), "manual"),
+            test_filament("f-manual-extra", None, "PETG", Some("#00FF00"), "manual"),
+            test_filament("f-3mf-item", None, "PLA", Some("#111111"), "3mf"),
+            test_filament(
+                "f-3mf-plate",
+                Some("plate-1"),
+                "PLA",
+                Some("#111111"),
+                "3mf",
+            ),
+        ];
+
+        let selected = select_filaments_for_ams_match(&filaments);
+        let ids: Vec<&str> = selected.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, vec!["f-manual-extra", "f-3mf-item"]);
+
+        let single_color_dups = vec![
+            test_filament("f-manual", None, "PLA", Some("#000000"), "manual"),
+            test_filament("f-3mf", None, "PLA", Some("#000000"), "3mf"),
+            test_filament("f-plate", Some("plate-1"), "PLA", Some("#000000"), "3mf"),
+        ];
+        let deduped = select_filaments_for_ams_match(&single_color_dups);
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0].id, "f-3mf");
+
+        let manual_only = vec![test_filament("f-m", None, "PLA", Some("#000000"), "manual")];
+        assert_eq!(select_filaments_for_ams_match(&manual_only).len(), 1);
+
+        let plate_only = vec![test_filament(
+            "f-p",
+            Some("plate-1"),
+            "PLA",
+            Some("#000000"),
+            "3mf",
+        )];
+        assert_eq!(select_filaments_for_ams_match(&plate_only).len(), 1);
     }
 
     #[tokio::test]
