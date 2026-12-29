@@ -30,7 +30,7 @@ interface PrinterModelGuide {
 
 const PRINTER_GUIDES: PrinterModelGuide[] = [
   {
-    model: 'P2S',
+    model: 'P2S / P3C',
     screenType: 'Touchscreen',
     lanIp: 'Settings → LAN Only (or Network)',
     accessCode: 'Settings → LAN Only (8-char code)',
@@ -46,25 +46,25 @@ const PRINTER_GUIDES: PrinterModelGuide[] = [
     note: 'You can leave LAN Only Mode OFF after reading the 8-character Access Code.',
   },
   {
-    model: 'X1C / X1E',
+    model: 'X1C / X1E / X2D / X3C',
     screenType: 'Touchscreen',
-    lanIp: 'Settings → Network (WLAN)',
-    accessCode: 'Settings → Network → Access Code',
-    serial: 'Settings → General → Device Info (or sticker inside upper-right corner)',
+    lanIp: 'Settings → Network (or LAN Only)',
+    accessCode: 'Settings → Network / LAN Only → Access Code',
+    serial: 'Settings → Device Info (or sticker inside upper-right corner)',
   },
   {
-    model: 'A1 / A1 mini',
-    screenType: 'Touchscreen',
-    lanIp: 'Settings → LAN Only (or WLAN)',
-    accessCode: 'Settings → LAN Only (8-char code)',
-    serial: 'Settings → Device (or sticker on the rear exterior)',
-  },
-  {
-    model: 'H2D',
+    model: 'H2D / H2S / H2C / H3C',
     screenType: 'Touchscreen',
     lanIp: 'Settings → LAN Only (or Network)',
     accessCode: 'Settings → LAN Only (8-char code)',
     serial: 'Settings → Device (or sticker inside the right panel corner)',
+  },
+  {
+    model: 'A1 / A1 mini / A2L',
+    screenType: 'Touchscreen',
+    lanIp: 'Settings → LAN Only (or WLAN)',
+    accessCode: 'Settings → LAN Only (8-char code)',
+    serial: 'Settings → Device (or sticker on the rear exterior)',
   },
 ]
 
