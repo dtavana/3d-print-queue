@@ -236,7 +236,10 @@ mod tests {
         let trays = vec![tray("AMS A1", "PLA Basic", "111111FF", false)];
         let result = evaluate_item_match(&[req("PLA", Some("#151515"))], &trays, None);
         assert_eq!(result.status, AmsReadiness::ReadyExact);
-        assert_eq!(result.matched_slots[0].slot_label.as_deref(), Some("AMS A1"));
+        assert_eq!(
+            result.matched_slots[0].slot_label.as_deref(),
+            Some("AMS A1")
+        );
     }
 
     #[test]
@@ -266,7 +269,10 @@ mod tests {
         let ext = tray("External", "TPU 95A", "#000000", true);
         let result = evaluate_item_match(&[req("TPU", Some("#080808"))], &[], Some(&ext));
         assert_eq!(result.status, AmsReadiness::ReadyExact);
-        assert_eq!(result.matched_slots[0].slot_label.as_deref(), Some("External"));
+        assert_eq!(
+            result.matched_slots[0].slot_label.as_deref(),
+            Some("External")
+        );
     }
 
     #[test]

@@ -104,10 +104,7 @@ export function PrintCard({ item, onSelect, compact = false }: PrintCardProps) {
         isDragging && 'opacity-50 ring-2 ring-emerald-500/50',
       )}
     >
-      <div
-        onClick={() => onSelect(item)}
-        className="cursor-pointer"
-      >
+      <div onClick={() => onSelect(item)} className="cursor-pointer">
         {item.thumbnail_url ? (
           <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-zinc-800/80 bg-zinc-950">
             <img

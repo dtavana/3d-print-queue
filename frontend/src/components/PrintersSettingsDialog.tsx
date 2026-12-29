@@ -1,5 +1,15 @@
 import { useState } from 'react'
-import { CheckCircle2, ChevronDown, ChevronRight, ExternalLink, HelpCircle, Loader2, Trash2, Wifi, WifiOff } from 'lucide-react'
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  HelpCircle,
+  Loader2,
+  Trash2,
+  Wifi,
+  WifiOff,
+} from 'lucide-react'
 import { api } from '@/lib/api'
 import { getPrinterModelInfo, PRINTER_MODELS } from '@/lib/printerModels'
 import type { Printer, PrinterLiveState } from '@/lib/types'
@@ -67,7 +77,10 @@ export function PrintersSettingsDialog({
         const trays = res.state?.ams_trays?.length ?? 0
         setTestResult((prev) => ({
           ...prev,
-          [id]: { ok: true, text: `Connected! State: ${res.state?.gcode_state ?? 'IDLE'} · ${trays} AMS tray(s)` },
+          [id]: {
+            ok: true,
+            text: `Connected! State: ${res.state?.gcode_state ?? 'IDLE'} · ${trays} AMS tray(s)`,
+          },
         }))
       } else {
         setTestResult((prev) => ({
@@ -96,7 +109,8 @@ export function PrintersSettingsDialog({
         <DialogHeader>
           <DialogTitle>Printers & Live Telemetry</DialogTitle>
           <DialogDescription>
-            Connects via local read-only MQTT (port 8883) — keep Bambu Cloud & Handy enabled (no LAN-only mode needed).
+            Connects via local read-only MQTT (port 8883) — keep Bambu Cloud & Handy enabled (no
+            LAN-only mode needed).
           </DialogDescription>
         </DialogHeader>
 
@@ -169,10 +183,18 @@ export function PrintersSettingsDialog({
             </div>
           )}
 
-          <form onSubmit={handleAdd} className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
+          <form
+            onSubmit={handleAdd}
+            className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/40 p-4"
+          >
             <h3 className="text-sm font-medium text-zinc-200">Add Printer</h3>
             <div className="grid grid-cols-2 gap-2">
-              <Input placeholder="Name (e.g. Desk P2S)" value={name} onChange={(e) => setName(e.target.value)} required />
+              <Input
+                placeholder="Name (e.g. Desk P2S)"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                required
+              />
               <select
                 aria-label="Printer model"
                 value={model}
@@ -187,7 +209,12 @@ export function PrintersSettingsDialog({
               </select>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <Input placeholder="LAN IP (e.g. 192.168.1.50)" value={lanIp} onChange={(e) => setLanIp(e.target.value)} required />
+              <Input
+                placeholder="LAN IP (e.g. 192.168.1.50)"
+                value={lanIp}
+                onChange={(e) => setLanIp(e.target.value)}
+                required
+              />
               <Input
                 placeholder="Serial Number"
                 className="uppercase font-mono"
@@ -226,10 +253,12 @@ export function PrintersSettingsDialog({
                     <span className="font-medium text-zinc-200">LAN IP:</span> {selectedModel.lanIp}
                   </p>
                   <p>
-                    <span className="font-medium text-zinc-200">Access Code:</span> {selectedModel.accessCode}
+                    <span className="font-medium text-zinc-200">Access Code:</span>{' '}
+                    {selectedModel.accessCode}
                   </p>
                   <p>
-                    <span className="font-medium text-zinc-200">Serial Number:</span> {selectedModel.serial}
+                    <span className="font-medium text-zinc-200">Serial Number:</span>{' '}
+                    {selectedModel.serial}
                   </p>
                   {selectedModel.note && (
                     <p className="rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-1.5 text-amber-200">
@@ -243,7 +272,9 @@ export function PrintersSettingsDialog({
                       rel="noreferrer"
                       className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 hover:underline"
                     >
-                      {selectedModel.label === 'Other' ? 'LAN Mode Wiki' : `${selectedModel.label} Wiki`}
+                      {selectedModel.label === 'Other'
+                        ? 'LAN Mode Wiki'
+                        : `${selectedModel.label} Wiki`}
                       <ExternalLink className="h-3 w-3" />
                     </a>
                     <a

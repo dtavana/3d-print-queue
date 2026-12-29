@@ -19,7 +19,8 @@ export const PRINTER_MODELS: readonly PrinterModelInfo[] = [
     label: 'P2S',
     lanIp: 'Settings → Network / Wi-Fi (also shown under Settings → LAN Only).',
     accessCode: 'Settings → LAN Only → Access Code (8 characters).',
-    serial: 'Settings → Device and Serial Number, Bambu Handy (Settings → Firmware Version), or rear QR sticker.',
+    serial:
+      'Settings → Device and Serial Number, Bambu Handy (Settings → Firmware Version), or rear QR sticker.',
     note: 'If Access Code appears blank, toggle Settings → LAN Only on to reveal it (you can turn LAN Only back off afterward to keep Bambu Cloud & Handy enabled).',
     wikiUrl: 'https://wiki.bambulab.com/en/p2s',
     serialWikiUrl: BAMBU_SERIAL_WIKI_URL,
@@ -108,8 +109,5 @@ export const PRINTER_MODELS: readonly PrinterModelInfo[] = [
 ] as const
 
 export function getPrinterModelInfo(model: string): PrinterModelInfo {
-  return (
-    PRINTER_MODELS.find((m) => m.id === model) ??
-    PRINTER_MODELS[PRINTER_MODELS.length - 1]
-  )
+  return PRINTER_MODELS.find((m) => m.id === model) ?? PRINTER_MODELS[PRINTER_MODELS.length - 1]
 }

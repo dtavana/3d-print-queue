@@ -30,11 +30,19 @@ test-frontend:
 
 test: test-backend test-frontend
 
+fmt-backend:
+    cd backend && cargo fmt --all
+
+fmt-frontend:
+    cd frontend && npm run format
+
+fmt: fmt-backend fmt-frontend
+
 lint-backend:
-    cd backend && cargo clippy --all-targets -- -D warnings
+    cd backend && cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings
 
 lint-frontend:
-    cd frontend && npm run typecheck
+    cd frontend && npm run lint && npm run format:check && npm run typecheck
 
 lint: lint-backend lint-frontend
 

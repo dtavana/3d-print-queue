@@ -1,10 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  filterItems,
-  formatAmsBadgeLabel,
-  formatDuration,
-  parseShareParams,
-} from './ams'
+import { filterItems, formatAmsBadgeLabel, formatDuration, parseShareParams } from './ams'
 import type { PrintItem } from './types'
 
 function makeItem(overrides: Partial<PrintItem>): PrintItem {
@@ -30,8 +25,32 @@ function makeItem(overrides: Partial<PrintItem>): PrintItem {
     completed_at: null,
     files: [],
     plates: [],
-    filaments: [{ id: 'f1', item_id: '1', plate_id: null, material: 'PLA', color_hex: '#000000', color_name: null, grams: 20, source: '3mf' }],
-    ams_match: { status: 'ready_exact', matched_slots: [{ filament_id: 'f1', material: 'PLA', color_hex: '#000000', match_kind: 'exact', slot_label: 'AMS A1', matched_color_hex: '#000000', delta_e: 0 }] },
+    filaments: [
+      {
+        id: 'f1',
+        item_id: '1',
+        plate_id: null,
+        material: 'PLA',
+        color_hex: '#000000',
+        color_name: null,
+        grams: 20,
+        source: '3mf',
+      },
+    ],
+    ams_match: {
+      status: 'ready_exact',
+      matched_slots: [
+        {
+          filament_id: 'f1',
+          material: 'PLA',
+          color_hex: '#000000',
+          match_kind: 'exact',
+          slot_label: 'AMS A1',
+          matched_color_hex: '#000000',
+          delta_e: 0,
+        },
+      ],
+    },
     ...overrides,
   }
 }
@@ -65,7 +84,12 @@ describe('ams helpers', () => {
       filterItems([ready, swap], { query: '', stage: 'all', tag: null, amsReadyOnly: true }),
     ).toHaveLength(1)
     expect(
-      filterItems([ready, swap], { query: 'outdoor', stage: 'all', tag: null, amsReadyOnly: false }),
+      filterItems([ready, swap], {
+        query: 'outdoor',
+        stage: 'all',
+        tag: null,
+        amsReadyOnly: false,
+      }),
     ).toHaveLength(1)
     expect(
       filterItems([ready, swap], { query: '', stage: 'all', tag: 'garden', amsReadyOnly: false }),
@@ -73,7 +97,9 @@ describe('ams helpers', () => {
   })
 
   it('parses PWA share target query params', () => {
-    const parsed = parseShareParams('?title=Cool+Stand&text=Check+this+https%3A%2F%2Fmakerworld.com%2Fen%2Fmodels%2F99')
+    const parsed = parseShareParams(
+      '?title=Cool+Stand&text=Check+this+https%3A%2F%2Fmakerworld.com%2Fen%2Fmodels%2F99',
+    )
     expect(parsed?.url).toBe('https://makerworld.com/en/models/99')
     expect(parsed?.title).toBe('Cool Stand')
   })

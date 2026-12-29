@@ -117,8 +117,8 @@ export function QuickCaptureDialog({
         quantity_target: Math.max(1, quantity),
         tags: parseTags(),
         source_url: tab === 'link' ? url.trim() || null : null,
-        source_site: tab === 'link' ? preview?.site ?? null : null,
-        thumbnail_url: tab === 'link' ? preview?.image_url ?? null : null,
+        source_site: tab === 'link' ? (preview?.site ?? null) : null,
+        thumbnail_url: tab === 'link' ? (preview?.image_url ?? null) : null,
         filaments: material ? [{ material, color_hex: colorHex }] : [],
       })
 
@@ -170,7 +170,12 @@ export function QuickCaptureDialog({
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                 />
-                <Button type="button" variant="secondary" onClick={handleScrape} disabled={scraping || !url.trim()}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={handleScrape}
+                  disabled={scraping || !url.trim()}
+                >
                   {scraping ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Fetch'}
                 </Button>
               </div>
@@ -193,7 +198,9 @@ export function QuickCaptureDialog({
               <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-zinc-700 bg-zinc-900/40 p-6 text-center transition-colors hover:border-emerald-500/60 hover:bg-zinc-900/70">
                 <Upload className="mb-2 h-6 w-6 text-emerald-400" />
                 <span className="text-sm font-medium text-zinc-200">
-                  {selectedFile ? selectedFile.name : 'Drop or click to choose .3mf, .stl, or .step'}
+                  {selectedFile
+                    ? selectedFile.name
+                    : 'Drop or click to choose .3mf, .stl, or .step'}
                 </span>
                 <span className="mt-1 text-xs text-zinc-500">
                   .3mf files auto-extract thumbnails, plates, filaments & print time
@@ -215,7 +222,9 @@ export function QuickCaptureDialog({
 
             <TabsContent value="idea" className="space-y-3 mt-0">
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-zinc-400">Optional Reference Photo</label>
+                <label className="text-xs font-medium text-zinc-400">
+                  Optional Reference Photo
+                </label>
                 <input
                   type="file"
                   accept="image/png,image/jpeg,image/webp"

@@ -53,7 +53,11 @@ export const api = {
   updatePlate: (
     itemId: string,
     plateId: string,
-    patch: { status?: 'pending' | 'printing' | 'done'; quantity_target?: number; quantity_printed?: number },
+    patch: {
+      status?: 'pending' | 'printing' | 'done'
+      quantity_target?: number
+      quantity_printed?: number
+    },
   ) =>
     apiFetch<PrintItem>(`/api/items/${itemId}/plates/${plateId}`, {
       method: 'PATCH',
