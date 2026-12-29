@@ -5,20 +5,30 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::api::{
-    create_studio_link_for_item, resolve_base_url, store_uploaded_bytes, validate_upload_filename,
+    create_file_upload_url_for_item, create_studio_link_for_item, mint_upload_url,
+    resolve_base_url, resolve_upload_base_url, store_uploaded_bytes, validate_upload_filename,
     AppState,
 };
 use crate::db;
 use crate::error::AppError;
-use crate::models::{CreateItemRequest, FilamentInput, ServerEvent, UpdateItemRequest};
+use crate::models::{
+    CreateItemRequest, FilamentInput, PrinterLiveState, PrinterRecord, ServerEvent,
+    UpdateItemRequest,
+};
 
 const PROTOCOL_VERSION: &str = "2025-03-26";
-const SERVER_INSTRUCTIONS: &str = "PrintQueue manages a personal Bambu Lab 3D print queue. Use get_printers_status to inspect live printer telemetry and loaded AMS filaments, list_queue / get_print_item to check queued prints, queue_print (with optional base64 .3mf/.stl/.step attachment) to add new designs from AI CAD workflows, attach_print_file to attach exports later, update_print_item / delete_print_item to organize the queue, and create_studio_link to generate a signed bambustudio:// handoff URL.";
+const SERVER_INSTRUCTIONS: &str = "PrintQueue manages a personal Bambu Lab 3D print queue over a remote HTTP MCP server (no access to client local disks). Use get_printers_status to inspect live printer telemetry and loaded AMS filaments (serials are masked; LAN IPs and access codes are omitted), list_queue / get_print_item to check queued prints, update_print_item / delete_print_item to organize the queue, and create_studio_link to generate a signed bambustudio:// handoff URL. For attaching .3mf/.stl/.step/image files larger than ~30 KB, do NOT pass file_base64: call queue_print with upload_file_name (metadata only) or create_file_upload_url on an existing item to mint an expiring signed HTTP PUT/POST upload URL, then upload directly from your shell via `curl -fsS -X PUT --data-binary @/path/to/file \"<upload_url>\"` (or `curl -fsS -X POST -F \"file=@/path/to/file\" \"<upload_url>\"`, or PowerShell `Invoke-RestMethod -Method Put -InFile /path/to/file \"<upload_url>\"`). Uploading a .3mf automatically parses plates, thumbnails, and filaments and promotes stage from 'idea' to 'ready'. Reserve file_base64 for small files (<= ~30 KB) or clients without shell/HTTP access.";
+
+#[derive(Debug, Clone)]
+struct McpBaseUrls {
+    studio: String,
+    upload: String,
+}
 
 const ERR_PARSE: i64 = -32700;
 const ERR_INVALID_REQUEST: i64 = -32600;
@@ -151,8 +161,11 @@ pub async fn handle_mcp_post(
         return StatusCode::ACCEPTED.into_response();
     };
 
-    let base_url = resolve_base_url(&state, &headers);
-    dispatch_request(&state, &base_url, id, &req.method, req.params).await
+    let base_urls = McpBaseUrls {
+        studio: resolve_base_url(&state, &headers),
+        upload: resolve_upload_base_url(&state, &headers),
+    };
+    dispatch_request(&state, &base_urls, id, &req.method, req.params).await
 }
 
 fn initialize_result() -> Value {
@@ -173,7 +186,7 @@ fn initialize_result() -> Value {
 
 async fn dispatch_request(
     state: &AppState,
-    base_url: &str,
+    base_urls: &McpBaseUrls,
     id: Value,
     method: &str,
     params: Option<Value>,
@@ -193,7 +206,7 @@ async fn dispatch_request(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match call_tool(state, base_url, name, args).await {
+            match call_tool(state, base_urls, name, args).await {
                 Ok(payload) => {
                     let text = serde_json::to_string_pretty(&payload)
                         .unwrap_or_else(|_| payload.to_string());
@@ -225,12 +238,14 @@ async fn dispatch_request(
 pub(crate) fn decode_and_validate_attachment(
     file_name: &str,
     file_base64: &str,
+    max_upload_bytes: usize,
 ) -> Result<(String, Vec<u8>), String> {
     let trimmed_name = file_name.trim();
     if trimmed_name.is_empty() {
         return Err("file_name must not be empty".to_string());
     }
-    validate_upload_filename(trimmed_name).map_err(|e| e.to_string())?;
+    let (safe_orig, _ext, _file_type) =
+        validate_upload_filename(trimmed_name).map_err(|e| e.to_string())?;
     let cleaned: String = file_base64.chars().filter(|c| !c.is_whitespace()).collect();
     if cleaned.is_empty() {
         return Err("file_base64 must not be empty".to_string());
@@ -241,7 +256,12 @@ pub(crate) fn decode_and_validate_attachment(
     if bytes.is_empty() {
         return Err("decoded file attachment is empty".to_string());
     }
-    Ok((trimmed_name.to_string(), bytes))
+    if bytes.len() > max_upload_bytes {
+        return Err(format!(
+            "decoded file attachment exceeds maximum size of {max_upload_bytes} bytes; use create_file_upload_url to upload via signed HTTP URL"
+        ));
+    }
+    Ok((safe_orig, bytes))
 }
 
 fn format_app_error(err: AppError) -> String {
@@ -256,19 +276,22 @@ fn format_app_error(err: AppError) -> String {
 
 async fn call_tool(
     state: &AppState,
-    base_url: &str,
+    base_urls: &McpBaseUrls,
     name: &str,
     args: Value,
 ) -> Result<Value, String> {
     match name {
         "list_queue" => tool_list_queue(state, args).await,
         "get_print_item" => tool_get_print_item(state, args).await,
-        "queue_print" => tool_queue_print(state, args).await,
+        "queue_print" => tool_queue_print(state, &base_urls.upload, args).await,
         "attach_print_file" => tool_attach_print_file(state, args).await,
+        "create_file_upload_url" => {
+            tool_create_file_upload_url(state, &base_urls.upload, args).await
+        }
         "update_print_item" => tool_update_print_item(state, args).await,
         "delete_print_item" => tool_delete_print_item(state, args).await,
         "get_printers_status" => tool_get_printers_status(state).await,
-        "create_studio_link" => tool_create_studio_link(state, base_url, args).await,
+        "create_studio_link" => tool_create_studio_link(state, &base_urls.studio, args).await,
         _ => Err(format!("unknown tool: {name}")),
     }
 }
@@ -367,9 +390,21 @@ struct QueuePrintArgs {
     external_session_provider: Option<String>,
     file_name: Option<String>,
     file_base64: Option<String>,
+    upload_file_name: Option<String>,
+    file_path: Option<String>,
 }
 
-async fn tool_queue_print(state: &AppState, args: Value) -> Result<Value, String> {
+enum QueueAttachment {
+    None,
+    Inline(String, Vec<u8>),
+    SignedUpload(String),
+}
+
+async fn tool_queue_print(
+    state: &AppState,
+    upload_base_url: &str,
+    args: Value,
+) -> Result<Value, String> {
     let parsed: QueuePrintArgs =
         serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
 
@@ -377,26 +412,54 @@ async fn tool_queue_print(state: &AppState, args: Value) -> Result<Value, String
         return Err("title is required".to_string());
     }
 
-    let attachment = match (parsed.file_name.as_deref(), parsed.file_base64.as_deref()) {
-        (Some(name), Some(data)) => Some(decode_and_validate_attachment(name, data)?),
-        (None, None) => None,
-        _ => {
+    if parsed.file_path.is_some() {
+        let conflict = if parsed.file_base64.is_some()
+            || parsed.file_name.is_some()
+            || parsed.upload_file_name.is_some()
+        {
+            " Conflicting file inputs were also provided."
+        } else {
+            ""
+        };
+        return Err(format!(
+            "file_path is not supported because PrintQueue MCP is a remote HTTP server without access to your local filesystem.{conflict} Pass upload_file_name to queue_print (or call create_file_upload_url) and upload via curl/Invoke-RestMethod, or use file_base64 for small files (<= ~30 KB)."
+        ));
+    }
+
+    let attachment = match (
+        parsed.upload_file_name.as_deref(),
+        parsed.file_name.as_deref(),
+        parsed.file_base64.as_deref(),
+    ) {
+        (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
             return Err(
-                "file_name and file_base64 must both be provided when attaching a file".to_string(),
+                "upload_file_name cannot be combined with file_name or file_base64; choose either signed upload (upload_file_name) or inline base64 (file_name + file_base64)"
+                    .to_string(),
+            );
+        }
+        (Some(upload_name), None, None) => {
+            let (safe_orig, _ext, _file_type) =
+                validate_upload_filename(upload_name).map_err(|e| e.to_string())?;
+            QueueAttachment::SignedUpload(safe_orig)
+        }
+        (None, Some(name), Some(data)) => {
+            let (safe_orig, bytes) =
+                decode_and_validate_attachment(name, data, state.config.max_upload_bytes)?;
+            QueueAttachment::Inline(safe_orig, bytes)
+        }
+        (None, None, None) => QueueAttachment::None,
+        (None, Some(_), None) | (None, None, Some(_)) => {
+            return Err(
+                "file_name and file_base64 must both be provided when attaching inline base64; for files larger than ~30 KB, pass upload_file_name instead to get a signed HTTP upload URL"
+                    .to_string(),
             );
         }
     };
 
-    let stage = parsed.stage.or_else(|| {
-        Some(
-            if attachment.is_some() {
-                "ready"
-            } else {
-                "idea"
-            }
-            .to_string(),
-        )
-    });
+    let is_inline = matches!(attachment, QueueAttachment::Inline(_, _));
+    let stage = parsed
+        .stage
+        .or_else(|| Some(if is_inline { "ready" } else { "idea" }.to_string()));
 
     let create_req = CreateItemRequest {
         title: parsed.title,
@@ -440,11 +503,16 @@ async fn tool_queue_print(state: &AppState, args: Value) -> Result<Value, String
             .map_err(|e| format_app_error(e.into()))?;
     }
 
-    if let Some((file_name, bytes)) = attachment {
-        store_uploaded_bytes(state, &id, &file_name, bytes)
-            .await
-            .map_err(format_app_error)?;
-    }
+    let pending_upload_name = match attachment {
+        QueueAttachment::Inline(file_name, bytes) => {
+            store_uploaded_bytes(state, &id, &file_name, bytes)
+                .await
+                .map_err(format_app_error)?;
+            None
+        }
+        QueueAttachment::SignedUpload(safe_upload_name) => Some(safe_upload_name),
+        QueueAttachment::None => None,
+    };
 
     let (trays, ext) = state.mqtt.get_primary_ams().await;
     let item = db::get_item(&state.pool, &id, &trays, ext.as_ref())
@@ -456,35 +524,73 @@ async fn tool_queue_print(state: &AppState, args: Value) -> Result<Value, String
         reason: "mcp_queue_print".to_string(),
     });
 
-    serde_json::to_value(item).map_err(|e| e.to_string())
+    let mut out = serde_json::to_value(item).map_err(|e| e.to_string())?;
+    if let Some(safe_upload_name) = pending_upload_name {
+        let upload_resp = mint_upload_url(state, &id, &safe_upload_name, upload_base_url)
+            .map_err(format_app_error)?;
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert(
+                "upload".to_string(),
+                serde_json::to_value(upload_resp).map_err(|e| e.to_string())?,
+            );
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Deserialize)]
 struct AttachFileArgs {
     item_id: String,
-    file_name: String,
-    file_base64: String,
+    file_name: Option<String>,
+    file_base64: Option<String>,
+    file_path: Option<String>,
 }
 
 async fn tool_attach_print_file(state: &AppState, args: Value) -> Result<Value, String> {
     let parsed: AttachFileArgs =
         serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
-    let (file_name, bytes) =
-        decode_and_validate_attachment(&parsed.file_name, &parsed.file_base64)?;
 
-    let exists = db::get_item(&state.pool, parsed.item_id.trim(), &[], None)
+    if parsed.file_path.is_some() {
+        let conflict = if parsed.file_base64.is_some() || parsed.file_name.is_some() {
+            " Conflicting file inputs were also provided."
+        } else {
+            ""
+        };
+        return Err(format!(
+            "file_path is not supported because PrintQueue MCP is a remote HTTP server without access to your local filesystem.{conflict} Call create_file_upload_url to get a signed HTTP PUT/POST upload URL, or pass file_name + file_base64 for small files (<= ~30 KB)."
+        ));
+    }
+
+    let (file_name, bytes) = match (parsed.file_name.as_deref(), parsed.file_base64.as_deref()) {
+        (Some(name), Some(data)) => {
+            decode_and_validate_attachment(name, data, state.config.max_upload_bytes)?
+        }
+        _ => {
+            return Err(
+                "file_name and file_base64 must both be provided; for files larger than ~30 KB, call create_file_upload_url instead to get a signed HTTP upload URL"
+                    .to_string(),
+            );
+        }
+    };
+
+    let item_id = parsed.item_id.trim();
+    if item_id.is_empty() {
+        return Err("item_id is required".to_string());
+    }
+
+    let exists = db::get_item(&state.pool, item_id, &[], None)
         .await
         .map_err(|e| format_app_error(e.into()))?;
     if exists.is_none() {
         return Err(format!("item {} not found", parsed.item_id));
     }
 
-    store_uploaded_bytes(state, parsed.item_id.trim(), &file_name, bytes)
+    store_uploaded_bytes(state, item_id, &file_name, bytes)
         .await
         .map_err(format_app_error)?;
 
     let (trays, ext) = state.mqtt.get_primary_ams().await;
-    let item = db::get_item(&state.pool, parsed.item_id.trim(), &trays, ext.as_ref())
+    let item = db::get_item(&state.pool, item_id, &trays, ext.as_ref())
         .await
         .map_err(|e| format_app_error(e.into()))?
         .ok_or_else(|| "item not found".to_string())?;
@@ -494,6 +600,30 @@ async fn tool_attach_print_file(state: &AppState, args: Value) -> Result<Value, 
     });
 
     serde_json::to_value(item).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateFileUploadUrlArgs {
+    item_id: String,
+    file_name: String,
+}
+
+async fn tool_create_file_upload_url(
+    state: &AppState,
+    upload_base_url: &str,
+    args: Value,
+) -> Result<Value, String> {
+    let parsed: CreateFileUploadUrlArgs =
+        serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+    let resp = create_file_upload_url_for_item(
+        state,
+        parsed.item_id.trim(),
+        &parsed.file_name,
+        upload_base_url,
+    )
+    .await
+    .map_err(format_app_error)?;
+    serde_json::to_value(resp).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -544,6 +674,59 @@ async fn tool_delete_print_item(state: &AppState, args: Value) -> Result<Value, 
     Ok(json!({ "deleted": true, "id": id }))
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct McpPrinterStatus {
+    id: String,
+    name: String,
+    model: String,
+    serial_masked: String,
+    has_access_code: bool,
+    enabled: bool,
+    created_at: String,
+    updated_at: String,
+    live: Option<PrinterLiveState>,
+}
+
+fn mask_serial(serial: &str) -> String {
+    let trimmed = serial.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 4 {
+        "****".to_string()
+    } else {
+        let tail: String = chars[chars.len() - 4..].iter().collect();
+        format!("***{tail}")
+    }
+}
+
+fn to_mcp_printer_status(rec: PrinterRecord, live: Option<PrinterLiveState>) -> McpPrinterStatus {
+    let serial_masked = mask_serial(&rec.serial);
+    let sanitized_live = live.map(|mut st| {
+        if let Some(ref mut err) = st.last_error {
+            let trimmed_ip = rec.lan_ip.trim();
+            if !trimmed_ip.is_empty() {
+                *err = err.replace(trimmed_ip, "[redacted-ip]");
+            }
+            let trimmed_serial = rec.serial.trim();
+            if !trimmed_serial.is_empty() {
+                *err = err.replace(trimmed_serial, &serial_masked);
+            }
+        }
+        st
+    });
+
+    McpPrinterStatus {
+        id: rec.id,
+        name: rec.name,
+        model: rec.model,
+        serial_masked,
+        has_access_code: !rec.access_code.is_empty(),
+        enabled: rec.enabled,
+        created_at: rec.created_at,
+        updated_at: rec.updated_at,
+        live: sanitized_live,
+    }
+}
+
 async fn tool_get_printers_status(state: &AppState) -> Result<Value, String> {
     let printers = db::list_printers(&state.pool)
         .await
@@ -553,7 +736,7 @@ async fn tool_get_printers_status(state: &AppState) -> Result<Value, String> {
         .into_iter()
         .map(|p| {
             let live = live_map.get(&p.id).cloned();
-            db::to_printer_response(p, live)
+            to_mcp_printer_status(p, live)
         })
         .collect();
     serde_json::to_value(out).map_err(|e| e.to_string())
@@ -623,7 +806,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "queue_print",
-            "description": "Create a new print queue item. Supports optional one-shot base64 attachment (.3mf, .stl, .step/.stp, or image); .3mf files are parsed automatically for plates, thumbnails, and filaments. Defaults stage to 'ready' when a file is attached, otherwise 'idea'.",
+            "description": "Create a new print queue item. For files larger than ~30 KB (.3mf, .stl, .step/.stp, or image), call queue_print with metadata only and upload_file_name (do NOT pass file_base64): the response includes an expiring signed HTTP PUT/POST URL under 'upload.upload_url' that you upload to via curl (`curl -fsS -X PUT --data-binary @/path/to/file \"<upload_url>\"` or `POST -F \"file=@...\"`) or PowerShell Invoke-RestMethod. Uploading a .3mf automatically parses plates, thumbnails, and filaments and promotes stage from 'idea' to 'ready'. Inline file_name + file_base64 remain supported for small files (<= ~30 KB) or clients without shell/HTTP access and default stage to 'ready' (otherwise 'idea').",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -652,8 +835,9 @@ fn tool_definitions() -> Value {
                     },
                     "external_session_id": { "type": "string", "description": "Optional AI CAD session identifier." },
                     "external_session_provider": { "type": "string", "description": "Optional AI CAD provider name." },
-                    "file_name": { "type": "string", "description": "Filename with extension (.3mf, .stl, .step, .stp, .png, .jpg, .jpeg, .webp). Must be paired with file_base64." },
-                    "file_base64": { "type": "string", "description": "Standard base64-encoded file bytes. Must be paired with file_name." }
+                    "upload_file_name": { "type": "string", "description": "Recommended for files > ~30 KB: filename with supported extension (.3mf, .stl, .step, .stp, .png, .jpg, .jpeg, .webp) to mint an expiring signed HTTP upload URL in the response under upload.upload_url. Mutually exclusive with file_name and file_base64." },
+                    "file_name": { "type": "string", "description": "Filename with extension (.3mf, .stl, .step, .stp, .png, .jpg, .jpeg, .webp). Must be paired with file_base64; mutually exclusive with upload_file_name." },
+                    "file_base64": { "type": "string", "description": "Standard base64-encoded file bytes for small files (<= ~30 KB) or clients without shell/HTTP access. Must be paired with file_name; mutually exclusive with upload_file_name." }
                 },
                 "required": ["title"],
                 "additionalProperties": false
@@ -661,15 +845,28 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "attach_print_file",
-            "description": "Attach a base64-encoded .3mf, .stl, .step/.stp, or image file to an existing print queue item.",
+            "description": "Attach a small (<= ~30 KB) base64-encoded .3mf, .stl, .step/.stp, or image file to an existing print queue item. For files larger than ~30 KB, call create_file_upload_url instead and upload the binary directly via curl or Invoke-RestMethod so you do not emit large base64 payloads through tool arguments.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "item_id": { "type": "string", "description": "Target print item UUID." },
-                    "file_name": { "type": "string", "description": "Filename with supported extension." },
-                    "file_base64": { "type": "string", "description": "Standard base64-encoded file bytes." }
+                    "file_name": { "type": "string", "description": "Filename with supported extension (.3mf, .stl, .step, .stp, .png, .jpg, .jpeg, .webp)." },
+                    "file_base64": { "type": "string", "description": "Standard base64-encoded file bytes (best for <= ~30 KB)." }
                 },
                 "required": ["item_id", "file_name", "file_base64"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "create_file_upload_url",
+            "description": "Mint an expiring HMAC-signed HTTP PUT/POST upload URL for attaching a .3mf, .stl, .step/.stp, or image file to an existing print queue item. Recommended for files larger than ~30 KB: upload raw bytes with `curl -fsS -X PUT --data-binary @/path/to/file \"<upload_url>\"` (or `curl -fsS -X POST -F \"file=@/path/to/file\" \"<upload_url>\"`, or PowerShell `Invoke-RestMethod -Method Put -InFile /path/to/file \"<upload_url>\"`). Uploading a .3mf automatically parses plates, thumbnails, and filaments and promotes stage from 'idea' to 'ready'.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "item_id": { "type": "string", "description": "Target print item UUID." },
+                    "file_name": { "type": "string", "description": "Filename with supported extension (.3mf, .stl, .step, .stp, .png, .jpg, .jpeg, .webp)." }
+                },
+                "required": ["item_id", "file_name"],
                 "additionalProperties": false
             }
         },
@@ -726,7 +923,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "get_printers_status",
-            "description": "Return configured printers and their live local MQTT telemetry and loaded AMS trays (never exposes access codes).",
+            "description": "Return configured printers and their live local MQTT telemetry and loaded AMS trays (serials are masked; LAN IPs and access codes are omitted).",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -785,20 +982,281 @@ mod tests {
         assert!(is_authorized(Some("secret-token"), &headers));
     }
 
+    use axum::body::Body;
+    use axum::http::Request;
+    use chrono::Utc;
+    use sqlx::postgres::PgPoolOptions;
+    use tokio::sync::broadcast;
+    use tower::ServiceExt;
+
+    use crate::api::{build_router, extract_signed_upload_bytes, resolve_upload_base_url};
+    use crate::config::AppConfig;
+    use crate::models::{CreatePrinterRequest, PrinterLiveState};
+    use crate::mqtt::MqttManager;
+    use crate::storage::BlobStore;
+    use crate::studio::{compute_signature, compute_upload_signature, sign_upload_url};
+    use crate::threemf::{build_sample_sliced_3mf, parse_3mf_bytes};
+
+    fn make_test_state(
+        dir: &std::path::Path,
+        pool: sqlx::PgPool,
+        max_upload_bytes: usize,
+    ) -> AppState {
+        let storage = BlobStore::local(dir).unwrap();
+        let (events_tx, _) = broadcast::channel::<ServerEvent>(8);
+        let mqtt = MqttManager::new(pool.clone(), events_tx.clone());
+        AppState {
+            config: AppConfig {
+                port: 0,
+                database_url: "postgres://localhost/printqueue_unused".to_string(),
+                data_dir: dir.to_path_buf(),
+                frontend_dir: dir.to_path_buf(),
+                public_base_url: Some("https://prints.example.test".to_string()),
+                s3: None,
+                signing_secret: b"test-signing-secret".to_vec(),
+                mcp_api_token: Some("mcp-secret-123".to_string()),
+                max_upload_bytes,
+            },
+            pool,
+            storage,
+            mqtt,
+            events_tx,
+        }
+    }
+
+    fn build_multipart_body(
+        boundary: &str,
+        field_name: &str,
+        file_name: Option<&str>,
+        content_type: &str,
+        data: &[u8],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        match file_name {
+            Some(name) => out.extend_from_slice(
+                format!(
+                    "Content-Disposition: form-data; name=\"{field_name}\"; filename=\"{name}\"\r\nContent-Type: {content_type}\r\n\r\n"
+                )
+                .as_bytes(),
+            ),
+            None => out.extend_from_slice(
+                format!("Content-Disposition: form-data; name=\"{field_name}\"\r\n\r\n").as_bytes(),
+            ),
+        }
+        out.extend_from_slice(data);
+        out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        out
+    }
+
+    fn signed_path_and_query(url_str: &str) -> String {
+        let parsed = url::Url::parse(url_str).unwrap();
+        match parsed.query() {
+            Some(q) => format!("{}?{q}", parsed.path()),
+            None => parsed.path().to_string(),
+        }
+    }
+
+    async fn mcp_tool_call(
+        app: axum::Router,
+        id: i64,
+        name: &str,
+        arguments: Value,
+        extra_headers: &[(&str, &str)],
+    ) -> (StatusCode, Value) {
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {
+                "name": name,
+                "arguments": arguments,
+            }
+        });
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, "Bearer mcp-secret-123");
+        for (k, v) in extra_headers {
+            builder = builder.header(*k, *v);
+        }
+        let resp = app
+            .oneshot(builder.body(Body::from(payload.to_string())).unwrap())
+            .await
+            .unwrap();
+        response_json(resp).await
+    }
+
     #[test]
     fn attachment_validation_works() {
         let b64 = BASE64_STANDARD.encode(b"solid test");
-        let (name, bytes) = decode_and_validate_attachment("bracket.stl", &b64).unwrap();
+        let (name, bytes) =
+            decode_and_validate_attachment("/tmp/exports/bracket.stl", &b64, 1024).unwrap();
         assert_eq!(name, "bracket.stl");
         assert_eq!(bytes, b"solid test");
 
         let with_ws = format!("  {b64}\n");
-        assert!(decode_and_validate_attachment("model.3mf", &with_ws).is_ok());
+        assert!(decode_and_validate_attachment("model.3mf", &with_ws, 1024).is_ok());
 
-        assert!(decode_and_validate_attachment("evil.exe", &b64).is_err());
-        assert!(decode_and_validate_attachment("model.3mf", "!!!not-base64!!!").is_err());
-        assert!(decode_and_validate_attachment("model.3mf", "   ").is_err());
-        assert!(decode_and_validate_attachment("   ", &b64).is_err());
+        assert!(decode_and_validate_attachment("evil.exe", &b64, 1024).is_err());
+        assert!(decode_and_validate_attachment("model.3mf", "!!!not-base64!!!", 1024).is_err());
+        assert!(decode_and_validate_attachment("model.3mf", "   ", 1024).is_err());
+        assert!(decode_and_validate_attachment("   ", &b64, 1024).is_err());
+
+        let err = decode_and_validate_attachment("model.3mf", &b64, 4).unwrap_err();
+        assert!(err.contains("create_file_upload_url"));
+    }
+
+    #[test]
+    fn mask_serial_and_sanitize_printer_status() {
+        assert_eq!(mask_serial("01P00A000000001"), "***0001");
+        assert_eq!(mask_serial("  01P00A000000001  "), "***0001");
+        assert_eq!(mask_serial("1234"), "****");
+        assert_eq!(mask_serial("ab"), "****");
+        assert_eq!(mask_serial(""), "****");
+
+        let rec = PrinterRecord {
+            id: "printer-1".to_string(),
+            name: "Bench P2S".to_string(),
+            model: "P2S".to_string(),
+            serial: "01P00A000000001".to_string(),
+            lan_ip: "192.168.1.50".to_string(),
+            access_code: "12345678".to_string(),
+            enabled: true,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+        let mut live = PrinterLiveState::offline(rec.id.clone());
+        live.last_error = Some(
+            "MQTT failed connecting to 192.168.1.50:8883 for device 01P00A000000001".to_string(),
+        );
+
+        let sanitized = to_mcp_printer_status(rec, Some(live));
+        let json = serde_json::to_value(sanitized).unwrap();
+        assert_eq!(json["serial_masked"], "***0001");
+        assert_eq!(json["has_access_code"], true);
+        assert!(json.get("serial").is_none());
+        assert!(json.get("lan_ip").is_none());
+        assert!(json.get("access_code").is_none());
+        let last_err = json["live"]["last_error"].as_str().unwrap();
+        assert!(!last_err.contains("192.168.1.50"));
+        assert!(!last_err.contains("01P00A000000001"));
+        assert!(last_err.contains("[redacted-ip]"));
+        assert!(last_err.contains("***0001"));
+    }
+
+    #[tokio::test]
+    async fn resolve_upload_base_url_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/printqueue_unused")
+            .unwrap();
+        let state = make_test_state(dir.path(), pool, 1024);
+
+        let mut headers = HeaderMap::new();
+        assert_eq!(
+            resolve_upload_base_url(&state, &headers),
+            "https://prints.example.test"
+        );
+
+        headers.insert(
+            header::HOST,
+            "prints.internal.example.test".parse().unwrap(),
+        );
+        headers.insert("x-forwarded-proto", "https, http".parse().unwrap());
+        assert_eq!(
+            resolve_upload_base_url(&state, &headers),
+            "https://prints.internal.example.test"
+        );
+
+        headers.insert(
+            "x-forwarded-host",
+            "proxy.internal.example.test:8443, other.example.test"
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(
+            resolve_upload_base_url(&state, &headers),
+            "https://proxy.internal.example.test:8443"
+        );
+
+        // Invalid forwarded host falls back to Host header.
+        headers.insert(
+            "x-forwarded-host",
+            "evil.example.test/path".parse().unwrap(),
+        );
+        assert_eq!(
+            resolve_upload_base_url(&state, &headers),
+            "https://prints.internal.example.test"
+        );
+
+        // Invalid both falls back to configured public_base_url.
+        headers.insert(header::HOST, "bad host@example".parse().unwrap());
+        assert_eq!(
+            resolve_upload_base_url(&state, &headers),
+            "https://prints.example.test"
+        );
+    }
+
+    #[tokio::test]
+    async fn extract_signed_upload_bytes_parses_raw_and_multipart_3mf() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/printqueue_unused")
+            .unwrap();
+        let state = make_test_state(dir.path(), pool, 1024 * 1024);
+        let sample = build_sample_sliced_3mf();
+
+        // Raw PUT
+        let req_put = Request::builder()
+            .method("PUT")
+            .uri("/api/public/uploads/item-1/bracket.3mf")
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .body(Body::from(sample.clone()))
+            .unwrap();
+        let extracted_put = extract_signed_upload_bytes(&state, req_put, "bracket.3mf", "3mf")
+            .await
+            .unwrap();
+        assert_eq!(extracted_put, sample);
+
+        // Raw POST with curl's default application/x-www-form-urlencoded header
+        let req_post_raw = Request::builder()
+            .method("POST")
+            .uri("/api/public/uploads/item-1/bracket.3mf")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(sample.clone()))
+            .unwrap();
+        let extracted_post_raw =
+            extract_signed_upload_bytes(&state, req_post_raw, "bracket.3mf", "3mf")
+                .await
+                .unwrap();
+        assert_eq!(extracted_post_raw, sample);
+
+        // Multipart POST
+        let boundary = "----printqueue-test-boundary";
+        let mp_body =
+            build_multipart_body(boundary, "file", Some("bracket.3mf"), "model/3mf", &sample);
+        let req_mp = Request::builder()
+            .method("POST")
+            .uri("/api/public/uploads/item-1/bracket.3mf")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(mp_body))
+            .unwrap();
+        let extracted_mp = extract_signed_upload_bytes(&state, req_mp, "bracket.3mf", "3mf")
+            .await
+            .unwrap();
+        assert_eq!(extracted_mp, sample);
+
+        let parsed = parse_3mf_bytes(&extracted_mp, "file-1").unwrap();
+        assert!(parsed.is_sliced);
+        assert_eq!(parsed.plates.len(), 1);
+        assert_eq!(parsed.plates[0].name, "Main Bracket");
+        assert_eq!(parsed.extracted_thumbnails.len(), 1);
+        assert_eq!(parsed.filaments.len(), 2);
     }
 
     #[tokio::test]
@@ -824,19 +1282,24 @@ mod tests {
         assert_eq!(init["protocolVersion"], PROTOCOL_VERSION);
         assert_eq!(init["serverInfo"]["name"], "printqueue");
         assert!(init["capabilities"]["tools"].is_object());
+        let instructions = init["instructions"].as_str().unwrap();
+        assert!(instructions.contains("create_file_upload_url"));
+        assert!(instructions.contains("30 KB"));
+        assert!(instructions.contains("curl"));
     }
 
     #[test]
-    fn tools_list_contains_all_eight_tools() {
+    fn tools_list_contains_all_nine_tools() {
         let tools = tool_definitions();
         let arr = tools.as_array().unwrap();
-        assert_eq!(arr.len(), 8);
+        assert_eq!(arr.len(), 9);
         let names: Vec<_> = arr.iter().map(|t| t["name"].as_str().unwrap()).collect();
         for expected in [
             "list_queue",
             "get_print_item",
             "queue_print",
             "attach_print_file",
+            "create_file_upload_url",
             "update_print_item",
             "delete_print_item",
             "get_printers_status",
@@ -844,44 +1307,45 @@ mod tests {
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }
+
+        let queue_print = arr.iter().find(|t| t["name"] == "queue_print").unwrap();
+        assert!(queue_print["inputSchema"]["properties"]["upload_file_name"].is_object());
+        assert!(queue_print["description"]
+            .as_str()
+            .unwrap()
+            .contains("30 KB"));
+
+        let attach = arr
+            .iter()
+            .find(|t| t["name"] == "attach_print_file")
+            .unwrap();
+        assert!(attach["description"]
+            .as_str()
+            .unwrap()
+            .contains("create_file_upload_url"));
+
+        let upload_tool = arr
+            .iter()
+            .find(|t| t["name"] == "create_file_upload_url")
+            .unwrap();
+        assert!(upload_tool["description"]
+            .as_str()
+            .unwrap()
+            .contains("curl"));
+        assert!(upload_tool["description"]
+            .as_str()
+            .unwrap()
+            .contains("Invoke-RestMethod"));
     }
 
     #[tokio::test]
     async fn router_mcp_end_to_end_without_postgres() {
-        use axum::body::Body;
-        use axum::http::Request;
-        use sqlx::postgres::PgPoolOptions;
-        use tokio::sync::broadcast;
-        use tower::ServiceExt;
-
-        use crate::api::build_router;
-        use crate::config::AppConfig;
-        use crate::mqtt::MqttManager;
-        use crate::storage::BlobStore;
-
         let dir = tempfile::tempdir().unwrap();
         let pool = PgPoolOptions::new()
             .connect_lazy("postgres://localhost/printqueue_unused")
             .unwrap();
-        let storage = BlobStore::local(dir.path()).unwrap();
-        let (events_tx, _) = broadcast::channel::<ServerEvent>(8);
-        let mqtt = MqttManager::new(pool.clone(), events_tx.clone());
-        let state = AppState {
-            config: AppConfig {
-                port: 0,
-                database_url: "postgres://localhost/printqueue_unused".to_string(),
-                data_dir: dir.path().to_path_buf(),
-                frontend_dir: dir.path().to_path_buf(),
-                public_base_url: Some("https://prints.example.test".to_string()),
-                s3: None,
-                signing_secret: b"test-signing-secret".to_vec(),
-                mcp_api_token: Some("mcp-secret-123".to_string()),
-            },
-            pool,
-            storage,
-            mqtt,
-            events_tx,
-        };
+        let state = make_test_state(dir.path(), pool, 1024);
+        let secret = state.config.signing_secret.clone();
         let app = build_router(state);
 
         // GET /mcp -> 405 Allow: POST
@@ -952,7 +1416,7 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::ACCEPTED);
 
-        // tools/list -> 8 tools
+        // tools/list -> 9 tools
         let resp = app
             .clone()
             .oneshot(
@@ -970,7 +1434,7 @@ mod tests {
             .unwrap();
         let (status, body) = response_json(resp).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(body["result"]["tools"].as_array().unwrap().len(), 9);
 
         // invalid JSON -> -32700
         let resp = app
@@ -1010,24 +1474,476 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["error"]["code"], ERR_METHOD_NOT_FOUND);
 
-        // queue_print with mismatched file_name/file_base64 -> isError: true (no DB hit)
+        // queue_print validation & mutual-exclusion errors (all rejected before DB hit)
+        let small_b64 = BASE64_STANDARD.encode(b"solid test");
+        let oversize_b64 = BASE64_STANDARD.encode(vec![b'x'; 1025]);
+        for (id, args) in [
+            (4, json!({ "title": "Clip", "file_name": "clip.3mf" })),
+            (5, json!({ "title": "Clip", "file_base64": small_b64 })),
+            (
+                6,
+                json!({ "title": "Clip", "upload_file_name": "clip.3mf", "file_name": "clip.3mf", "file_base64": small_b64 }),
+            ),
+            (
+                7,
+                json!({ "title": "Clip", "upload_file_name": "clip.3mf", "file_name": "clip.3mf" }),
+            ),
+            (8, json!({ "title": "Clip", "file_path": "/tmp/clip.3mf" })),
+            (
+                9,
+                json!({ "title": "Clip", "upload_file_name": "malware.exe" }),
+            ),
+            (
+                10,
+                json!({ "title": "Clip", "file_name": "big.stl", "file_base64": oversize_b64 }),
+            ),
+        ] {
+            let (status, body) = mcp_tool_call(app.clone(), id, "queue_print", args, &[]).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["result"]["isError"], true, "case {id} should fail");
+        }
+
+        // attach_print_file validation errors
+        for (id, args) in [
+            (
+                11,
+                json!({ "item_id": "item-1", "file_path": "/tmp/clip.3mf" }),
+            ),
+            (
+                12,
+                json!({ "item_id": "item-1", "file_path": "/tmp/clip.3mf", "file_base64": small_b64 }),
+            ),
+            (
+                13,
+                json!({ "item_id": "item-1", "file_name": "bad.exe", "file_base64": small_b64 }),
+            ),
+            (
+                14,
+                json!({ "item_id": "item-1", "file_name": "big.stl", "file_base64": oversize_b64 }),
+            ),
+        ] {
+            let (status, body) =
+                mcp_tool_call(app.clone(), id, "attach_print_file", args, &[]).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["result"]["isError"], true, "case {id} should fail");
+        }
+
+        // create_file_upload_url invalid extension rejected before DB hit
+        let (status, body) = mcp_tool_call(
+            app.clone(),
+            15,
+            "create_file_upload_url",
+            json!({ "item_id": "item-1", "file_name": "bad.exe" }),
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["result"]["isError"], true);
+
+        // Signed upload endpoint validation checks (PUT & POST)
+        let now = Utc::now().timestamp();
+        let (valid_url, valid_exp) = sign_upload_url(
+            "https://prints.example.test",
+            "item-1",
+            "bracket.3mf",
+            &secret,
+            900,
+        );
+        let valid_uri = signed_path_and_query(&valid_url);
+        let valid_sig = url::Url::parse(&valid_url)
+            .unwrap()
+            .query_pairs()
+            .find(|(k, _)| k == "sig")
+            .unwrap()
+            .1
+            .into_owned();
+        let expired_exp = now - 10;
+        let expired_sig = compute_upload_signature("item-1", "bracket.3mf", expired_exp, &secret);
+        let download_sig = compute_signature("item-1", "bracket.3mf", valid_exp, &secret);
+
+        // Invalid signature -> 403
         let resp = app
+            .clone()
             .oneshot(
                 Request::builder()
-                    .method("POST")
-                    .uri("/mcp")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .header(header::AUTHORIZATION, "Bearer mcp-secret-123")
-                    .body(Body::from(
-                        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"queue_print","arguments":{"title":"Clip","file_name":"clip.3mf"}}}"#,
+                    .method("PUT")
+                    .uri(format!(
+                        "/api/public/uploads/item-1/bracket.3mf?exp={valid_exp}&sig=deadbeef"
                     ))
+                    .body(Body::from(vec![1u8; 8]))
                     .unwrap(),
             )
             .await
             .unwrap();
-        let (status, body) = response_json(resp).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // Expired signature -> 403
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/public/uploads/item-1/bracket.3mf?exp={expired_exp}&sig={expired_sig}"
+                    ))
+                    .body(Body::from(vec![1u8; 8]))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // Replayed download signature -> 403
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!(
+                        "/api/public/uploads/item-1/bracket.3mf?exp={valid_exp}&sig={download_sig}"
+                    ))
+                    .body(Body::from(vec![1u8; 8]))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // Tampered item_id / filename -> 403
+        for tampered_uri in [
+            format!("/api/public/uploads/item-2/bracket.3mf?exp={valid_exp}&sig={valid_sig}"),
+            format!("/api/public/uploads/item-1/other.3mf?exp={valid_exp}&sig={valid_sig}"),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri(tampered_uri)
+                        .body(Body::from(vec![1u8; 8]))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        }
+
+        // Valid sig + invalid extension -> 400
+        let (bad_ext_url, _) = sign_upload_url(
+            "https://prints.example.test",
+            "item-1",
+            "evil.exe",
+            &secret,
+            900,
+        );
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(signed_path_and_query(&bad_ext_url))
+                    .body(Body::from(vec![1u8; 8]))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        // Valid sig + empty body -> 400
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(&valid_uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        // Valid sig + raw binary > max_upload_bytes (1024) -> 413
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(&valid_uri)
+                    .body(Body::from(vec![b'a'; 1025]))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        // Valid sig + multipart > max_upload_bytes (1024) -> 413
+        let boundary = "----pq-limit";
+        let oversize_mp = build_multipart_body(
+            boundary,
+            "file",
+            Some("bracket.3mf"),
+            "model/3mf",
+            &vec![b'a'; 1025],
+        );
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&valid_uri)
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(Body::from(oversize_mp))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        // Valid sig + multipart without file -> 400
+        let no_file_mp = build_multipart_body(boundary, "note", None, "text/plain", b"hello");
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&valid_uri)
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(Body::from(no_file_mp))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+        // Valid sig + multipart mismatched extension -> 400
+        let wrong_ext_mp =
+            build_multipart_body(boundary, "file", Some("part.stl"), "model/stl", b"solid x");
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&valid_uri)
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(Body::from(wrong_ext_mp))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn signed_upload_and_mcp_e2e_with_postgres() {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            eprintln!("Skipping Postgres integration test (TEST_DATABASE_URL not set)");
+            return;
+        };
+        let pool = db::init_pool(&url).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let state = make_test_state(dir.path(), pool.clone(), 10 * 1024 * 1024);
+        let app = build_router(state);
+        let sample_3mf = build_sample_sliced_3mf();
+
+        let mcp_headers = [
+            ("host", "prints.internal.example.test"),
+            ("x-forwarded-proto", "https"),
+        ];
+
+        // 1. queue_print with upload_file_name creates item in 'idea' and returns signed upload URL
+        let (status, body) = mcp_tool_call(
+            app.clone(),
+            1,
+            "queue_print",
+            json!({
+                "title": "MCP Signed Upload Bracket",
+                "upload_file_name": "my bracket.3mf"
+            }),
+            &mcp_headers,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["result"]["isError"], true);
+        assert_eq!(body["result"]["isError"], false);
+        let item_payload: Value =
+            serde_json::from_str(body["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let item_id = item_payload["id"].as_str().unwrap().to_string();
+        assert_eq!(item_payload["stage"], "idea");
+        let upload_url = item_payload["upload"]["upload_url"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(upload_url.starts_with("https://prints.internal.example.test/api/public/uploads/"));
+        assert_eq!(item_payload["upload"]["method"], "PUT");
+
+        // 2. Raw PUT of real sliced .3mf parses metadata, extracts thumbnail, promotes stage to 'ready'
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(signed_path_and_query(&upload_url))
+                    .header(header::CONTENT_TYPE, "application/octet-stream")
+                    .body(Body::from(sample_3mf.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, uploaded_item) = response_json(resp).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(uploaded_item["stage"], "ready");
+        assert_eq!(uploaded_item["files"][0]["is_sliced"], true);
+        assert_eq!(uploaded_item["plates"][0]["name"], "Main Bracket");
+        assert_eq!(uploaded_item["plates"][0]["estimated_print_seconds"], 5400);
+        let filaments = uploaded_item["filaments"].as_array().unwrap();
+        let item_level: Vec<_> = filaments
+            .iter()
+            .filter(|f| f["plate_id"].is_null())
+            .collect();
+        let plate_level: Vec<_> = filaments
+            .iter()
+            .filter(|f| !f["plate_id"].is_null())
+            .collect();
+        assert_eq!(item_level.len(), 2);
+        assert_eq!(plate_level.len(), 2);
+
+        let thumb_url = uploaded_item["thumbnail_url"].as_str().unwrap().to_string();
+        let thumb_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(thumb_url)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(thumb_resp.status(), StatusCode::OK);
+        let thumb_bytes = thumb_resp.into_body().collect().await.unwrap().to_bytes();
+        assert!(thumb_bytes.starts_with(b"\x89PNG"));
+
+        let file_id = uploaded_item["files"][0]["id"].as_str().unwrap();
+        let dl_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/files/{file_id}/download"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dl_resp.status(), StatusCode::OK);
+        let dl_bytes = dl_resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(dl_bytes.as_ref(), sample_3mf.as_slice());
+
+        // 3. create_file_upload_url on existing item + multipart POST upload
+        let (status, body) = mcp_tool_call(
+            app.clone(),
+            2,
+            "create_file_upload_url",
+            json!({
+                "item_id": item_id,
+                "file_name": "revised bracket.3mf"
+            }),
+            &mcp_headers,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["result"]["isError"], false);
+        let upload_resp: Value =
+            serde_json::from_str(body["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let mp_url = upload_resp["upload_url"].as_str().unwrap();
+        let boundary = "----pq-e2e-boundary";
+        let mp_body = build_multipart_body(
+            boundary,
+            "file",
+            Some("revised bracket.3mf"),
+            "model/3mf",
+            &sample_3mf,
+        );
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(signed_path_and_query(mp_url))
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(Body::from(mp_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, mp_item) = response_json(resp).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(mp_item["files"].as_array().unwrap().len(), 2);
+        assert_eq!(mp_item["plates"][0]["name"], "Main Bracket");
+
+        // 4. Backwards-compatible inline file_base64 via attach_print_file
+        let (status, body) = mcp_tool_call(
+            app.clone(),
+            3,
+            "attach_print_file",
+            json!({
+                "item_id": item_id,
+                "file_name": "inline.3mf",
+                "file_base64": BASE64_STANDARD.encode(&sample_3mf),
+            }),
+            &mcp_headers,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["result"]["isError"], false);
+        let inline_item: Value =
+            serde_json::from_str(body["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(inline_item["files"].as_array().unwrap().len(), 3);
+
+        // 5. get_printers_status masks serial and omits raw serial / lan_ip
+        let printer = db::create_printer(
+            &pool,
+            CreatePrinterRequest {
+                name: "Test P2S".to_string(),
+                model: Some("P2S".to_string()),
+                serial: "01P00A000000001".to_string(),
+                lan_ip: "192.168.1.50".to_string(),
+                access_code: "12345678".to_string(),
+                enabled: Some(false),
+            },
+        )
+        .await
+        .unwrap();
+
+        let (status, body) =
+            mcp_tool_call(app, 4, "get_printers_status", json!({}), &mcp_headers).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["result"]["isError"], false);
+        let printers_json: Value =
+            serde_json::from_str(body["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let entry = printers_json
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == printer.id)
+            .unwrap();
+        assert_eq!(entry["serial_masked"], "***0001");
+        assert!(entry.get("serial").is_none());
+        assert!(entry.get("lan_ip").is_none());
+
+        let _ = db::delete_item(&pool, &item_id).await;
+        let _ = db::delete_printer(&pool, &printer.id).await;
     }
 
     #[tokio::test]

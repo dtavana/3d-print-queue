@@ -39,5 +39,5 @@ kubectl exec -n garage-system garage-0 -- /garage bucket allow --read --write --
 
 ## Pangolin / Newt Routing
 - Route your domain to `http://printqueue.printqueue-system.svc.cluster.local:8080`.
-- **Recommended bypass rule:** Allow unauthenticated access to `/api/public/files/*` so one-click **Open in Bambu Studio** (`bambustudio://open?file=...`) can fetch `.3mf` files directly using 15-minute HMAC-SHA256 signatures.
+- **Recommended bypass rule:** Allow unauthenticated access to `/api/public/files/*` (one-click **Open in Bambu Studio** `bambustudio://open?file=...` downloads) and `/api/public/uploads/*` (MCP signed file uploads). Both endpoints enforce expiring 15-minute HMAC-SHA256 signatures.
 - Ensure the pod can reach your P2S LAN IP on TCP port `8883` (keep Bambu Cloud / Handy enabled — LAN-only mode is not required).

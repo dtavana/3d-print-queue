@@ -449,6 +449,9 @@ fn parse_project_settings_filaments(json: &str) -> Vec<ParsedFilament> {
 }
 
 #[cfg(test)]
+pub(crate) use tests::build_sample_sliced_3mf;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
@@ -469,8 +472,7 @@ mod tests {
         buf.into_inner()
     }
 
-    #[test]
-    fn parses_sliced_3mf_with_plate_thumbnail_and_filaments() {
+    pub(crate) fn build_sample_sliced_3mf() -> Vec<u8> {
         let slice_info = r##"<?xml version="1.0" encoding="UTF-8"?>
 <config>
   <plate>
@@ -490,12 +492,17 @@ mod tests {
   </plate>
 </config>"#;
 
-        let bytes = build_zip(&[
+        build_zip(&[
             ("Metadata/slice_info.config", slice_info.as_bytes()),
             ("Metadata/model_settings.config", model_settings.as_bytes()),
             ("Metadata/plate_1.png", b"\x89PNG\r\n\x1a\nfake"),
             ("Metadata/plate_1.gcode", b"G28\n"),
-        ]);
+        ])
+    }
+
+    #[test]
+    fn parses_sliced_3mf_with_plate_thumbnail_and_filaments() {
+        let bytes = build_sample_sliced_3mf();
 
         let parsed = parse_3mf_bytes(&bytes, "abc").unwrap();
         assert!(parsed.is_sliced);
