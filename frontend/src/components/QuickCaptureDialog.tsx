@@ -178,29 +178,29 @@ export function QuickCaptureDialog({
                 </Button>
               </div>
               {preview?.image_url && (
-                <div className="flex items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900/60 p-2">
+                <div className="flex items-center gap-3 rounded-lg border border-border bg-muted/60 p-2">
                   <img
                     src={preview.image_url}
                     alt="Preview"
                     className="h-14 w-20 rounded object-cover shrink-0"
                   />
                   <div className="min-w-0 text-xs">
-                    <p className="truncate font-medium text-zinc-200">{preview.title}</p>
-                    <p className="text-zinc-500 capitalize">{preview.site}</p>
+                    <p className="truncate font-medium text-foreground">{preview.title}</p>
+                    <p className="text-muted-foreground capitalize">{preview.site}</p>
                   </div>
                 </div>
               )}
             </TabsContent>
 
             <TabsContent value="file" className="space-y-3 mt-0">
-              <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-zinc-700 bg-zinc-900/40 p-6 text-center transition-colors hover:border-emerald-500/60 hover:bg-zinc-900/70">
-                <Upload className="mb-2 h-6 w-6 text-emerald-400" />
-                <span className="text-sm font-medium text-zinc-200">
+              <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-border-strong bg-muted/40 p-6 text-center transition-colors hover:border-primary/60 hover:bg-muted/70">
+                <Upload className="mb-2 h-6 w-6 text-primary-text" />
+                <span className="text-sm font-medium text-foreground">
                   {selectedFile
                     ? selectedFile.name
                     : 'Drop or click to choose .3mf, .stl, or .step'}
                 </span>
-                <span className="mt-1 text-xs text-zinc-500">
+                <span className="mt-1 text-xs text-muted-foreground">
                   .3mf extracts thumbnails, plates, filaments, time
                 </span>
                 <input
@@ -220,21 +220,23 @@ export function QuickCaptureDialog({
 
             <TabsContent value="idea" className="space-y-3 mt-0">
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-zinc-400">
+                <label className="text-xs font-medium text-muted-foreground">
                   Optional Reference Photo
                 </label>
                 <input
                   type="file"
                   accept="image/png,image/jpeg,image/webp"
                   onChange={(e) => setImageFile(e.target.files?.[0] ?? null)}
-                  className="block w-full text-xs text-zinc-400 file:mr-3 file:rounded-md file:border file:border-zinc-700 file:bg-zinc-800 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-zinc-200 hover:file:bg-zinc-700"
+                  className="block w-full text-xs text-muted-foreground file:mr-3 file:rounded-md file:border file:border-border-strong file:bg-secondary file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-foreground hover:file:bg-secondary-hover"
                 />
               </div>
             </TabsContent>
 
             <div className="space-y-3">
               <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-400">Title</label>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                  Title
+                </label>
                 <Input
                   placeholder="e.g. Under-desk headphone hook"
                   value={title}
@@ -243,7 +245,9 @@ export function QuickCaptureDialog({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-zinc-400">Notes</label>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                  Notes
+                </label>
                 <Textarea
                   placeholder="Dimensions, infill, support notes"
                   value={notes}
@@ -253,11 +257,13 @@ export function QuickCaptureDialog({
 
               <div className="grid grid-cols-3 gap-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-400">Stage</label>
+                  <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                    Stage
+                  </label>
                   <select
                     value={tab === 'file' ? 'ready' : stage}
                     onChange={(e) => setStage(e.target.value as ItemStage)}
-                    className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 text-sm text-zinc-100"
+                    className="h-9 w-full rounded-lg border border-border-strong bg-muted px-2.5 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
                   >
                     <option value="idea">Ideas</option>
                     <option value="ready">Ready</option>
@@ -265,11 +271,13 @@ export function QuickCaptureDialog({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-400">Priority</label>
+                  <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                    Priority
+                  </label>
                   <select
                     value={priority}
                     onChange={(e) => setPriority(e.target.value as ItemPriority)}
-                    className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 text-sm text-zinc-100"
+                    className="h-9 w-full rounded-lg border border-border-strong bg-muted px-2.5 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
                   >
                     <option value="low">Low</option>
                     <option value="normal">Normal</option>
@@ -277,7 +285,9 @@ export function QuickCaptureDialog({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-400">Quantity</label>
+                  <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                    Quantity
+                  </label>
                   <Input
                     type="number"
                     min={1}
@@ -290,14 +300,14 @@ export function QuickCaptureDialog({
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-400">
+                  <label className="mb-1 block text-xs font-medium text-muted-foreground">
                     Preferred Material
                   </label>
                   <div className="flex gap-1.5">
                     <select
                       value={material}
                       onChange={(e) => setMaterial(e.target.value)}
-                      className="h-9 flex-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2 text-sm text-zinc-100"
+                      className="h-9 flex-1 rounded-lg border border-border-strong bg-muted px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
                     >
                       <option value="">Any / from .3mf</option>
                       {MATERIAL_OPTIONS.map((m) => (
@@ -311,14 +321,14 @@ export function QuickCaptureDialog({
                         type="color"
                         value={colorHex}
                         onChange={(e) => setColorHex(e.target.value)}
-                        className="h-9 w-9 cursor-pointer rounded-lg border border-zinc-800 bg-zinc-900 p-0.5"
+                        className="h-9 w-9 cursor-pointer rounded-lg border border-border-strong bg-muted p-0.5"
                         title="Preferred filament color"
                       />
                     )}
                   </div>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-400">
+                  <label className="mb-1 block text-xs font-medium text-muted-foreground">
                     Tags (comma-separated)
                   </label>
                   <Input
@@ -331,7 +341,7 @@ export function QuickCaptureDialog({
             </div>
 
             {error && (
-              <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+              <div className="rounded-lg border border-danger-border bg-danger-surface px-3 py-2 text-xs text-danger-foreground">
                 {error}
               </div>
             )}

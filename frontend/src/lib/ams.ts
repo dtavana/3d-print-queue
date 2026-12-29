@@ -1,10 +1,10 @@
 import type { AmsMatchSummary, ItemStage, PrintItem } from './types'
 
 export const STAGES: { id: ItemStage; label: string; accent: string }[] = [
-  { id: 'idea', label: 'Ideas', accent: 'text-amber-300' },
-  { id: 'ready', label: 'Ready', accent: 'text-sky-300' },
-  { id: 'printing', label: 'Printing', accent: 'text-emerald-300' },
-  { id: 'done', label: 'Done', accent: 'text-zinc-400' },
+  { id: 'idea', label: 'Ideas', accent: 'text-stage-idea' },
+  { id: 'ready', label: 'Ready', accent: 'text-stage-ready' },
+  { id: 'printing', label: 'Printing', accent: 'text-stage-printing' },
+  { id: 'done', label: 'Done', accent: 'text-stage-done' },
 ]
 
 export function formatDuration(seconds: number | null | undefined): string | null {

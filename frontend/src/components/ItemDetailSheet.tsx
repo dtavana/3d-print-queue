@@ -154,13 +154,13 @@ export function ItemDetailSheet({
                 </Badge>
               )}
             </div>
-            <DialogTitle className="text-xl font-semibold leading-tight text-zinc-100">
+            <DialogTitle className="text-xl font-semibold leading-tight text-foreground">
               {item.title}
             </DialogTitle>
           </div>
 
           {item.thumbnail_url && (
-            <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900">
+            <div className="overflow-hidden rounded-xl border border-border bg-muted">
               <img
                 src={item.thumbnail_url}
                 alt={item.title}
@@ -198,26 +198,26 @@ export function ItemDetailSheet({
           </div>
 
           {studioStatus && (
-            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+            <div className="rounded-lg border border-success-border bg-success-surface px-3 py-2 text-xs text-success-foreground">
               {studioStatus}
             </div>
           )}
           {error && (
-            <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+            <div className="rounded-lg border border-danger-border bg-danger-surface px-3 py-2 text-xs text-danger-foreground">
               {error}
             </div>
           )}
 
           {/* Stage & Quantity */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3 space-y-1.5">
-              <div className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
+            <div className="rounded-xl border border-border bg-muted/50 p-3 space-y-1.5">
+              <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
                 Stage
               </div>
               <select
                 value={item.stage}
                 onChange={(e) => handleStageChange(e.target.value as ItemStage)}
-                className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 text-sm text-zinc-100"
+                className="h-9 w-full rounded-lg border border-border-strong bg-card px-2.5 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
               >
                 {STAGES.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -227,8 +227,8 @@ export function ItemDetailSheet({
               </select>
             </div>
 
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-3 space-y-1.5">
-              <div className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
+            <div className="rounded-xl border border-border bg-muted/50 p-3 space-y-1.5">
+              <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
                 Printed / Target
               </div>
               <div className="flex items-center justify-between gap-2">
@@ -253,7 +253,7 @@ export function ItemDetailSheet({
                     <Plus className="h-3.5 w-3.5" />
                   </Button>
                 </div>
-                <span className="text-zinc-500 text-xs">of {item.quantity_target}</span>
+                <span className="text-muted-foreground text-xs">of {item.quantity_target}</span>
                 <div className="flex items-center gap-1">
                   <Button
                     variant="ghost"
@@ -279,11 +279,13 @@ export function ItemDetailSheet({
           {/* Notes */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-medium uppercase tracking-wide text-zinc-500">Notes</h3>
+              <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                Notes
+              </h3>
               {!editingNotes && (
                 <button
                   type="button"
-                  className="text-xs text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                  className="text-xs text-primary-text hover:underline cursor-pointer"
                   onClick={() => {
                     setNotesDraft(item.notes)
                     setEditingNotes(true)
@@ -306,7 +308,7 @@ export function ItemDetailSheet({
                 </div>
               </div>
             ) : (
-              <p className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3 text-sm text-zinc-300 whitespace-pre-wrap">
+              <p className="rounded-xl border border-border/80 bg-muted/40 p-3 text-sm text-secondary-foreground whitespace-pre-wrap">
                 {item.notes || 'No notes yet.'}
               </p>
             )}
@@ -315,22 +317,24 @@ export function ItemDetailSheet({
           {/* Filaments & Live AMS Mapping */}
           {item.ams_match.matched_slots.length > 0 && (
             <div className="space-y-2">
-              <h3 className="text-xs font-medium uppercase tracking-wide text-zinc-500">
+              <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                 Filaments & Live AMS Match
               </h3>
               <div className="space-y-1.5">
                 {item.ams_match.matched_slots.map((slot, idx) => (
                   <div
                     key={`${slot.filament_id ?? idx}`}
-                    className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900/50 px-3 py-2 text-xs"
+                    className="flex items-center justify-between rounded-lg border border-border bg-muted/50 px-3 py-2 text-xs"
                   >
                     <div className="flex items-center gap-2">
                       <span
-                        className="h-3 w-3 rounded-full border border-white/25"
+                        className="h-3 w-3 rounded-full border border-swatch-border"
                         style={{ backgroundColor: slot.color_hex ?? '#52525b' }}
                       />
-                      <span className="font-medium text-zinc-200">{slot.material}</span>
-                      {slot.color_hex && <span className="text-zinc-500">{slot.color_hex}</span>}
+                      <span className="font-medium text-foreground">{slot.material}</span>
+                      {slot.color_hex && (
+                        <span className="text-muted-foreground">{slot.color_hex}</span>
+                      )}
                     </div>
                     {slot.match_kind === 'exact' ? (
                       <Badge variant="success">{slot.slot_label}</Badge>
@@ -348,22 +352,22 @@ export function ItemDetailSheet({
           {/* Plates */}
           {item.plates.length > 0 && (
             <div className="space-y-2">
-              <h3 className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-zinc-500">
+              <h3 className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
                 <Layers className="h-3.5 w-3.5" /> Plates ({item.plates.length})
               </h3>
               <div className="space-y-2">
                 {item.plates.map((plate) => (
                   <div
                     key={plate.id}
-                    className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-2.5"
+                    className="flex items-center gap-3 rounded-xl border border-border bg-muted/50 p-2.5"
                   >
                     <button
                       type="button"
                       onClick={() => handleTogglePlate(plate.id, plate.status)}
-                      className="text-zinc-400 hover:text-emerald-400 cursor-pointer shrink-0"
+                      className="text-muted-foreground hover:text-primary-text cursor-pointer shrink-0"
                     >
                       {plate.status === 'done' ? (
-                        <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                        <CheckCircle2 className="h-5 w-5 text-primary-text" />
                       ) : (
                         <Circle className="h-5 w-5" />
                       )}
@@ -372,12 +376,12 @@ export function ItemDetailSheet({
                       <img
                         src={plate.thumbnail_url}
                         alt={plate.name}
-                        className="h-11 w-11 rounded-md border border-zinc-800 bg-zinc-950 object-contain shrink-0"
+                        className="h-11 w-11 rounded-md border border-border bg-card object-contain shrink-0"
                       />
                     )}
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium text-zinc-200">{plate.name}</p>
-                      <p className="text-xs text-zinc-500">
+                      <p className="truncate text-sm font-medium text-foreground">{plate.name}</p>
+                      <p className="text-xs text-muted-foreground">
                         Plate {plate.plate_index}
                         {formatDuration(plate.estimated_print_seconds)
                           ? ` · ${formatDuration(plate.estimated_print_seconds)}`
@@ -394,10 +398,10 @@ export function ItemDetailSheet({
           {/* Attached Files */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-medium uppercase tracking-wide text-zinc-500">
+              <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                 Files ({item.files.length})
               </h3>
-              <label className="inline-flex items-center gap-1.5 text-xs text-emerald-400 hover:text-emerald-300 cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 text-xs text-primary-text hover:underline cursor-pointer">
                 <Upload className="h-3.5 w-3.5" />
                 {uploading ? 'Uploading...' : 'Attach .3mf / .stl'}
                 <input
@@ -412,25 +416,22 @@ export function ItemDetailSheet({
               </label>
             </div>
             {item.files.length === 0 ? (
-              <p className="text-xs text-zinc-500">No files attached yet.</p>
+              <p className="text-xs text-muted-foreground">No files attached yet.</p>
             ) : (
               <div className="space-y-1.5">
                 {item.files.map((f) => (
                   <div
                     key={f.id}
-                    className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900/50 px-3 py-2 text-xs"
+                    className="flex items-center justify-between rounded-lg border border-border bg-muted/50 px-3 py-2 text-xs"
                   >
                     <div className="min-w-0 pr-2">
-                      <p className="truncate font-medium text-zinc-200">{f.original_filename}</p>
-                      <p className="text-zinc-500">
+                      <p className="truncate font-medium text-foreground">{f.original_filename}</p>
+                      <p className="text-muted-foreground">
                         .{f.file_type} · {formatBytes(f.file_size_bytes)}
                         {f.file_type === '3mf' ? (f.is_sliced ? ' · Sliced' : ' · Un-sliced') : ''}
                       </p>
                     </div>
-                    <a
-                      href={f.download_url}
-                      className="text-emerald-400 hover:text-emerald-300 shrink-0"
-                    >
+                    <a href={f.download_url} className="text-primary-text hover:underline shrink-0">
                       Download
                     </a>
                   </div>
@@ -440,7 +441,7 @@ export function ItemDetailSheet({
           </div>
         </div>
 
-        <div className="flex items-center justify-between border-t border-zinc-800 bg-zinc-950 px-5 py-3">
+        <div className="flex items-center justify-between border-t border-border bg-card px-5 py-3">
           <Button variant="destructive" size="sm" onClick={handleDelete}>
             <Trash2 className="h-3.5 w-3.5" />
             Delete

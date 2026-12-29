@@ -41,14 +41,14 @@ function StageColumn({
     <div
       ref={setNodeRef}
       className={cn(
-        'flex min-h-[260px] flex-col rounded-2xl border border-zinc-800/80 bg-zinc-950/60 p-3 transition-colors',
-        isOver && 'border-emerald-500/50 bg-emerald-500/5',
+        'flex min-h-[260px] flex-col rounded-2xl border border-border/80 bg-column p-3 transition-colors',
+        isOver && 'border-primary/60 bg-success-surface/60',
       )}
     >
       <div className="mb-3 flex items-center justify-between px-1">
         <div className="flex items-center gap-2">
           <h2 className={cn('text-sm font-semibold', accent)}>{label}</h2>
-          <span className="rounded-full bg-zinc-800/90 px-2 py-0.5 text-[11px] font-medium text-zinc-400">
+          <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
             {items.length}
           </span>
         </div>
@@ -57,7 +57,7 @@ function StageColumn({
       <SortableContext items={items.map((i) => i.id)} strategy={verticalListSortingStrategy}>
         <div className="flex flex-1 flex-col gap-2.5">
           {items.length === 0 ? (
-            <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-zinc-800/80 p-6 text-center text-xs text-zinc-600">
+            <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-border p-6 text-center text-xs text-subtle-foreground">
               Empty
             </div>
           ) : (
