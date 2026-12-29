@@ -105,11 +105,9 @@ export function PrinterStatusBar({ printers, liveStates, onOpenSettings }: Print
         {!primary ? (
           <div className="flex items-center gap-3 text-sm text-zinc-400">
             <PrinterIcon className="h-4 w-4 text-zinc-500" />
-            <span>
-              No printer connected yet — add your P2S LAN IP & Access Code for live AMS matching.
-            </span>
+            <span>No printer configured. Add LAN IP + Access Code for live MQTT/AMS.</span>
             <Button variant="outline" size="sm" onClick={onOpenSettings}>
-              Connect P2S
+              Add printer
             </Button>
           </div>
         ) : (

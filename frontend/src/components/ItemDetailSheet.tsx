@@ -53,7 +53,7 @@ export function ItemDetailSheet({
     try {
       const link = await api.createStudioLink(item.id)
       window.location.href = link.studio_url
-      setStudioStatus('Launched Bambu Studio handoff link. Use Download below if blocked.')
+      setStudioStatus('Sent to Bambu Studio. Blocked? Use Download.')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not build Bambu Studio link')
     }

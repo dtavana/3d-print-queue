@@ -109,8 +109,7 @@ export function PrintersSettingsDialog({
         <DialogHeader>
           <DialogTitle>Printers & Live Telemetry</DialogTitle>
           <DialogDescription>
-            Connects via local read-only MQTT (port 8883) — keep Bambu Cloud & Handy enabled (no
-            LAN-only mode needed).
+            Read-only local MQTT (:8883). Cloud & Handy stay enabled — LAN-only not required.
           </DialogDescription>
         </DialogHeader>
 
@@ -239,7 +238,7 @@ export function PrintersSettingsDialog({
               >
                 <span className="inline-flex items-center gap-1.5">
                   <HelpCircle className="h-3.5 w-3.5 text-zinc-400" />
-                  Where do I find these? ({selectedModel.label})
+                  Setup paths ({selectedModel.label})
                 </span>
                 {showHints ? (
                   <ChevronDown className="h-3.5 w-3.5 text-zinc-500" />

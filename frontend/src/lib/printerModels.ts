@@ -21,7 +21,7 @@ export const PRINTER_MODELS: readonly PrinterModelInfo[] = [
     accessCode: 'Settings → LAN Only → Access Code (8 characters).',
     serial:
       'Settings → Device and Serial Number, Bambu Handy (Settings → Firmware Version), or rear QR sticker.',
-    note: 'If Access Code appears blank, toggle Settings → LAN Only on to reveal it (you can turn LAN Only back off afterward to keep Bambu Cloud & Handy enabled).',
+    note: 'Blank code? Toggle LAN Only ON, copy, toggle OFF. Cloud & Handy stay active.',
     wikiUrl: 'https://wiki.bambulab.com/en/p2s',
     serialWikiUrl: BAMBU_SERIAL_WIKI_URL,
     lanWikiUrl: BAMBU_LAN_WIKI_URL,
@@ -33,7 +33,7 @@ export const PRINTER_MODELS: readonly PrinterModelInfo[] = [
     accessCode: 'Settings → LAN Only → Access Code (8 characters).',
     serial:
       'Settings → Device and Serial Number, Bambu Handy (Settings → Firmware Version), or rear QR sticker.',
-    note: 'If Access Code appears blank, toggle Settings → LAN Only on to reveal it (you can turn LAN Only back off afterward to keep Bambu Cloud & Handy enabled).',
+    note: 'Blank code? Toggle LAN Only ON, copy, toggle OFF. Cloud & Handy stay active.',
     wikiUrl: 'https://wiki.bambulab.com/en/home',
     serialWikiUrl: BAMBU_SERIAL_WIKI_URL,
     lanWikiUrl: BAMBU_LAN_WIKI_URL,
@@ -85,7 +85,7 @@ export const PRINTER_MODELS: readonly PrinterModelInfo[] = [
     accessCode: 'Settings → LAN Only → Access Code (8 characters).',
     serial:
       'Settings → Device → SN, Bambu Handy (Settings → Firmware Version), or rear QR sticker.',
-    note: 'If Access Code appears blank, toggle Settings → LAN Only on briefly to reveal it, then toggle it back off to keep Bambu Cloud & Handy enabled.',
+    note: 'Blank code? Toggle LAN Only ON, copy, toggle OFF. Cloud & Handy stay active.',
     wikiUrl: 'https://wiki.bambulab.com/en/home',
     serialWikiUrl: BAMBU_SERIAL_WIKI_URL,
     lanWikiUrl: BAMBU_LAN_WIKI_URL,
@@ -97,7 +97,7 @@ export const PRINTER_MODELS: readonly PrinterModelInfo[] = [
     accessCode: 'Settings → LAN Only → Access Code (8 characters).',
     serial:
       'Settings → Device → SN, Bambu Handy (Settings → Firmware Version), or rear QR sticker.',
-    note: 'If Access Code appears blank, toggle Settings → LAN Only on briefly to reveal it, then toggle it back off to keep Bambu Cloud & Handy enabled.',
+    note: 'Blank code? Toggle LAN Only ON, copy, toggle OFF. Cloud & Handy stay active.',
     wikiUrl: 'https://wiki.bambulab.com/en/home',
     serialWikiUrl: BAMBU_SERIAL_WIKI_URL,
     lanWikiUrl: BAMBU_LAN_WIKI_URL,
