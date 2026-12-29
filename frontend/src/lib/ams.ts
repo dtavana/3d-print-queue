@@ -153,7 +153,7 @@ export function formatAmsEnv(
 
   if (hasHumidity && hasRaw) {
     parts.push(
-      label !== null ? `${label} (${live.ams_humidity_raw}% RH)` : `${live.ams_humidity_raw}% RH`,
+      label !== null ? `${label} (${live.ams_humidity_raw}%)` : `${live.ams_humidity_raw}%`,
     )
   } else if (hasHumidity) {
     parts.push(
@@ -162,7 +162,7 @@ export function formatAmsEnv(
         : `${live.ams_humidity}/5 dryness`,
     )
   } else if (hasRaw) {
-    parts.push(`${live.ams_humidity_raw}% RH`)
+    parts.push(`${live.ams_humidity_raw}%`)
   }
 
   if (live.ams_temp !== null && live.ams_temp !== undefined) {

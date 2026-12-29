@@ -127,13 +127,13 @@ describe('ams helpers', () => {
   it('formats AMS environment string across combinations', () => {
     // Both index and raw present
     expect(formatAmsEnv({ ams_humidity: 5, ams_humidity_raw: 12, ams_temp: null })).toBe(
-      'Dry (12% RH)',
+      'Dry (12%)',
     )
     expect(formatAmsEnv({ ams_humidity: 5, ams_humidity_raw: 12, ams_temp: 27.8 })).toBe(
-      'Dry (12% RH) · 27.8°C',
+      'Dry (12%) · 27.8°C',
     )
     expect(formatAmsEnv({ ams_humidity: 2, ams_humidity_raw: 58, ams_temp: 28.4 })).toBe(
-      'Wet (58% RH) · 28.4°C',
+      'Wet (58%) · 28.4°C',
     )
 
     // Only ams_humidity present (null or omitted raw)
@@ -149,16 +149,14 @@ describe('ams helpers', () => {
     )
 
     // Only ams_humidity_raw present (including 0)
-    expect(formatAmsEnv({ ams_humidity: null, ams_humidity_raw: 12, ams_temp: null })).toBe(
-      '12% RH',
-    )
-    expect(formatAmsEnv({ ams_humidity: null, ams_humidity_raw: 0, ams_temp: null })).toBe('0% RH')
+    expect(formatAmsEnv({ ams_humidity: null, ams_humidity_raw: 12, ams_temp: null })).toBe('12%')
+    expect(formatAmsEnv({ ams_humidity: null, ams_humidity_raw: 0, ams_temp: null })).toBe('0%')
     expect(formatAmsEnv({ ams_humidity: null, ams_humidity_raw: 55, ams_temp: 26.0 })).toBe(
-      '55% RH · 26.0°C',
+      '55% · 26.0°C',
     )
 
     // Out-of-range ams_humidity fallback
-    expect(formatAmsEnv({ ams_humidity: 0, ams_humidity_raw: 12, ams_temp: null })).toBe('12% RH')
+    expect(formatAmsEnv({ ams_humidity: 0, ams_humidity_raw: 12, ams_temp: null })).toBe('12%')
     expect(formatAmsEnv({ ams_humidity: 6, ams_humidity_raw: null, ams_temp: null })).toBe(
       '6/5 dryness',
     )
