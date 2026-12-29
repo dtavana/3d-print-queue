@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Box, LayoutGrid, List, Plus, Search, Sparkles } from 'lucide-react'
+import { BookOpen, Box, LayoutGrid, List, Plus, Search, Sparkles } from 'lucide-react'
 import { api, useLiveEvents } from './lib/api'
 import { filterItems, parseShareParams, STAGES } from './lib/ams'
 import type { ItemStage, PrintItem, Printer, PrinterLiveState } from './lib/types'
@@ -9,6 +9,7 @@ import { PrintCard } from './components/PrintCard'
 import { QuickCaptureDialog } from './components/QuickCaptureDialog'
 import { ItemDetailSheet } from './components/ItemDetailSheet'
 import { PrintersSettingsDialog } from './components/PrintersSettingsDialog'
+import { DocsDialog } from './components/DocsDialog'
 import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
 import { Switch } from './components/ui/controls'
@@ -34,6 +35,7 @@ export default function App() {
   } | null>(null)
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [docsOpen, setDocsOpen] = useState(false)
 
   const refreshItems = useCallback(async () => {
     try {
@@ -189,6 +191,16 @@ export default function App() {
                 <List className="h-3.5 w-3.5" /> List
               </button>
             </div>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setDocsOpen(true)}
+              aria-label="Open Docs"
+            >
+              <BookOpen className="h-4 w-4" />
+              <span className="hidden sm:inline">Docs</span>
+            </Button>
 
             <Button onClick={() => setCaptureOpen(true)} size="sm">
               <Plus className="h-4 w-4" />
@@ -351,6 +363,8 @@ export default function App() {
           void refreshPrinters()
         }}
       />
+
+      <DocsDialog open={docsOpen} onOpenChange={setDocsOpen} />
     </div>
   )
 }
