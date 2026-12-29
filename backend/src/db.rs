@@ -189,11 +189,10 @@ pub async fn list_items(
     trays: &[AmsTray],
     external_spool: Option<&AmsTray>,
 ) -> sqlx::Result<Vec<PrintItemResponse>> {
-    let rows = sqlx::query(
-        "SELECT id FROM print_items ORDER BY stage ASC, position ASC, created_at DESC",
-    )
-    .fetch_all(pool)
-    .await?;
+    let rows =
+        sqlx::query("SELECT id FROM print_items ORDER BY stage ASC, position ASC, created_at DESC")
+            .fetch_all(pool)
+            .await?;
 
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
@@ -399,7 +398,12 @@ pub async fn create_item(
     .bind(stage.as_str())
     .bind(position)
     .bind(priority.as_str())
-    .bind(req.source_url.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(
+        req.source_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    )
     .bind(source_site)
     .bind(thumbnail_path)
     .bind(quantity_target)
@@ -441,11 +445,7 @@ async fn insert_manual_filaments(
     Ok(())
 }
 
-pub async fn update_item(
-    pool: &PgPool,
-    id: &str,
-    req: UpdateItemRequest,
-) -> sqlx::Result<bool> {
+pub async fn update_item(pool: &PgPool, id: &str, req: UpdateItemRequest) -> sqlx::Result<bool> {
     let existing = sqlx::query(
         "SELECT title, notes, stage, position, priority, source_url, source_site,
                 quantity_target, quantity_printed, printer_id, tags_json, estimated_print_seconds,
@@ -937,16 +937,20 @@ mod tests {
         .await
         .unwrap();
 
-        assert!(record_print_completion(&pool, &printer.id, Some("Gridfinity Bin_plate_1"), None)
-            .await
-            .unwrap());
+        assert!(
+            record_print_completion(&pool, &printer.id, Some("Gridfinity Bin_plate_1"), None)
+                .await
+                .unwrap()
+        );
         let after_one = get_item(&pool, &id, &[], None).await.unwrap().unwrap();
         assert_eq!(after_one.quantity_printed, 1);
         assert_eq!(after_one.stage, "printing");
 
-        assert!(record_print_completion(&pool, &printer.id, Some("Gridfinity Bin_plate_1"), None)
-            .await
-            .unwrap());
+        assert!(
+            record_print_completion(&pool, &printer.id, Some("Gridfinity Bin_plate_1"), None)
+                .await
+                .unwrap()
+        );
         let after_two = get_item(&pool, &id, &[], None).await.unwrap().unwrap();
         assert_eq!(after_two.quantity_printed, 2);
         assert_eq!(after_two.stage, "done");

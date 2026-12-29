@@ -5,7 +5,7 @@ use std::sync::Arc;
 use object_store::aws::AmazonS3Builder;
 use object_store::local::LocalFileSystem;
 use object_store::path::Path as ObjectPath;
-use object_store::{ObjectStore, PutPayload};
+use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
 
 use crate::config::AppConfig;
 
@@ -93,7 +93,10 @@ mod tests {
         let store = BlobStore::local(tmp.path()).unwrap();
         assert_eq!(store.backend_name(), "local");
 
-        store.put("files/sample.3mf", b"hello 3mf".to_vec()).await.unwrap();
+        store
+            .put("files/sample.3mf", b"hello 3mf".to_vec())
+            .await
+            .unwrap();
         let fetched = store.get("files/sample.3mf").await.unwrap();
         assert_eq!(fetched.as_deref(), Some(b"hello 3mf".as_slice()));
 

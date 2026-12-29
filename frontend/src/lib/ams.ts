@@ -99,7 +99,9 @@ export function siteDisplayName(site: string | null): string {
   }
 }
 
-export function parseShareParams(search: string): { url: string; title: string; notes: string } | null {
+export function parseShareParams(
+  search: string,
+): { url: string; title: string; notes: string } | null {
   const params = new URLSearchParams(search)
   const rawUrl = params.get('url') ?? ''
   const text = params.get('text') ?? ''

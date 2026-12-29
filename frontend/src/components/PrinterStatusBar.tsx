@@ -87,11 +87,7 @@ function DetailRow({ label, value }: { label: string; value: string }) {
   )
 }
 
-export function PrinterStatusBar({
-  printers,
-  liveStates,
-  onOpenSettings,
-}: PrinterStatusBarProps) {
+export function PrinterStatusBar({ printers, liveStates, onOpenSettings }: PrinterStatusBarProps) {
   const [detailsOpen, setDetailsOpen] = useState(false)
   const primary = printers[0]
   const live = primary ? (liveStates[primary.id] ?? primary.live) : null
@@ -306,9 +302,7 @@ export function PrinterStatusBar({
                               <Gauge className="h-3 w-3 text-zinc-500" />
                               Speed profile
                             </span>
-                            <span className="font-medium text-zinc-100">
-                              {speedLabel ?? '—'}
-                            </span>
+                            <span className="font-medium text-zinc-100">{speedLabel ?? '—'}</span>
                           </div>
                         </div>
                       </section>

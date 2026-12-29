@@ -349,15 +349,9 @@ pub struct UpdatePrinterRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {
-    Snapshot {
-        printers: Vec<PrinterLiveState>,
-    },
-    PrinterState {
-        state: Box<PrinterLiveState>,
-    },
-    QueueUpdated {
-        reason: String,
-    },
+    Snapshot { printers: Vec<PrinterLiveState> },
+    PrinterState { state: Box<PrinterLiveState> },
+    QueueUpdated { reason: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

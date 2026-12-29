@@ -47,8 +47,8 @@ pub struct AppState {
 
 pub fn build_router(state: AppState) -> Router {
     let index_file = state.config.frontend_dir.join("index.html");
-    let spa_service = ServeDir::new(&state.config.frontend_dir)
-        .not_found_service(ServeFile::new(index_file));
+    let spa_service =
+        ServeDir::new(&state.config.frontend_dir).not_found_service(ServeFile::new(index_file));
 
     Router::new()
         .route("/api/health", get(health))
@@ -155,14 +155,12 @@ async fn create_item(
     let downloaded_thumb = if let Some(ref url) = req.thumbnail_url {
         if url.starts_with("http://") || url.starts_with("https://") {
             match scraper::download_thumbnail(url).await {
-                Ok((filename, bytes)) => {
-                    state
-                        .storage
-                        .put(&format!("thumbnails/{filename}"), bytes)
-                        .await
-                        .ok()
-                        .map(|()| filename)
-                }
+                Ok((filename, bytes)) => state
+                    .storage
+                    .put(&format!("thumbnails/{filename}"), bytes)
+                    .await
+                    .ok()
+                    .map(|()| filename),
                 Err(_) => None,
             }
         } else {
@@ -349,7 +347,9 @@ async fn upload_file(
     }
 
     if !uploaded {
-        return Err(AppError::BadRequest("no file found in multipart body".to_string()));
+        return Err(AppError::BadRequest(
+            "no file found in multipart body".to_string(),
+        ));
     }
 
     let (trays, ext) = state.mqtt.get_primary_ams().await;
@@ -368,9 +368,7 @@ struct ScrapeRequest {
     url: String,
 }
 
-async fn scrape_url_preview(
-    Json(req): Json<ScrapeRequest>,
-) -> Result<impl IntoResponse, AppError> {
+async fn scrape_url_preview(Json(req): Json<ScrapeRequest>) -> Result<impl IntoResponse, AppError> {
     let meta = scraper::scrape_url(&req.url)
         .await
         .map_err(|e| AppError::BadRequest(format!("failed to fetch link metadata: {e}")))?;
@@ -549,7 +547,10 @@ async fn create_printer(
     }
     let rec = db::create_printer(&state.pool, req).await?;
     state.mqtt.restart_printer(rec.clone()).await;
-    Ok((StatusCode::CREATED, Json(db::to_printer_response(rec, None))))
+    Ok((
+        StatusCode::CREATED,
+        Json(db::to_printer_response(rec, None)),
+    ))
 }
 
 async fn update_printer(

@@ -24,6 +24,7 @@ Run both backend and frontend checks locally before pushing or opening a PR:
 ```bash
 export PATH="$HOME/.cargo/bin:$PATH"
 cd backend
+cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
@@ -32,12 +33,12 @@ cargo test
 ```bash
 export PATH="/home/dev/.nvm/versions/node/v22.24.0/bin:$PATH"
 cd frontend
+npm run lint
+npm run format:check
 npm run typecheck
 npm run test
 npm run build
 ```
-
-*(Optionally run `npm run lint` to confirm zero errors.)*
 
 ---
 

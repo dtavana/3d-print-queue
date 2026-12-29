@@ -11,13 +11,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { Badge } from './ui/badge'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from './ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/controls'
 
 interface DocsDialogProps {
@@ -84,7 +78,8 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
             <span>PrintQueue Guide</span>
           </DialogTitle>
           <DialogDescription>
-            Quick setup reference for connecting Bambu Lab printers, Bambu Studio handoff, AMS matching, and mobile capture.
+            Quick setup reference for connecting Bambu Lab printers, Bambu Studio handoff, AMS
+            matching, and mobile capture.
           </DialogDescription>
         </DialogHeader>
 
@@ -109,15 +104,14 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
             <div className="flex items-start gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
               <div className="space-y-1 text-xs leading-relaxed text-emerald-100/90">
-                <p className="font-semibold text-emerald-300">
-                  LAN-only mode is NOT required
-                </p>
+                <p className="font-semibold text-emerald-300">LAN-only mode is NOT required</p>
                 <p className="text-zinc-300">
                   PrintQueue connects over local read-only MQTT (TLS port{' '}
                   <code className="rounded bg-zinc-900 px-1 py-0.5 text-[11px] text-emerald-300">
                     8883
                   </code>
-                  ). Keep <strong>Bambu Cloud</strong> and the <strong>Bambu Handy</strong> app enabled — your LAN Access Code is stored write-only and never echoed back.
+                  ). Keep <strong>Bambu Cloud</strong> and the <strong>Bambu Handy</strong> app
+                  enabled — your LAN Access Code is stored write-only and never echoed back.
                 </p>
               </div>
             </div>
@@ -162,9 +156,10 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
 
             <div className="rounded-xl border border-zinc-800 bg-zinc-900/30 p-3 text-xs text-zinc-400 space-y-2">
               <p>
-                <strong className="text-zinc-200">Tip:</strong> You can also copy your Serial Number from{' '}
-                <strong className="text-zinc-200">Bambu Handy</strong> (Settings → Firmware Version) or{' '}
-                <strong className="text-zinc-200">Bambu Studio</strong> (Device → Update).
+                <strong className="text-zinc-200">Tip:</strong> You can also copy your Serial Number
+                from <strong className="text-zinc-200">Bambu Handy</strong> (Settings → Firmware
+                Version) or <strong className="text-zinc-200">Bambu Studio</strong> (Device →
+                Update).
               </p>
               <div className="flex flex-wrap gap-3 pt-0.5">
                 <a
@@ -210,7 +205,8 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
               </p>
               <ul className="list-disc space-y-1 pl-4 text-xs text-zinc-400">
                 <li>
-                  <strong className="text-zinc-200">Pangolin bypass (optional):</strong> Allow unauthenticated access to{' '}
+                  <strong className="text-zinc-200">Pangolin bypass (optional):</strong> Allow
+                  unauthenticated access to{' '}
                   <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px] text-zinc-300">
                     /api/public/files/*
                   </code>{' '}
@@ -221,7 +217,9 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
                   directly while still protected by expiring HMAC signatures.
                 </li>
                 <li>
-                  <strong className="text-zinc-200">Download fallback:</strong> If your browser blocks custom protocol links or your proxy requires session auth, use the <strong>Download</strong> button next to it.
+                  <strong className="text-zinc-200">Download fallback:</strong> If your browser
+                  blocks custom protocol links or your proxy requires session auth, use the{' '}
+                  <strong>Download</strong> button next to it.
                 </li>
               </ul>
             </div>
@@ -232,7 +230,10 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
                 <span>.3mf Plate & Filament Extraction</span>
               </div>
               <p className="text-xs leading-relaxed text-zinc-300">
-                Uploading a <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px]">.3mf</code> automatically extracts plate thumbnails, estimated print times, and filament requirements for both:
+                Uploading a{' '}
+                <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px]">.3mf</code>{' '}
+                automatically extracts plate thumbnails, estimated print times, and filament
+                requirements for both:
               </p>
               <ul className="list-disc space-y-1 pl-4 text-xs text-zinc-400">
                 <li>
@@ -266,7 +267,12 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
                 <span>CIELAB ΔE AMS Color Matching</span>
               </div>
               <p className="text-xs leading-relaxed text-zinc-300">
-                Required filaments are normalized by material family (e.g. <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px]">PLA Basic</code> → <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px]">PLA</code>) and compared against live AMS trays and the external spool using perceptual <strong>CIELAB ΔE76</strong> color distance (stripping Bambu&apos;s alpha channel). Colors within <strong>ΔE ≤ 18</strong> count as an exact match.
+                Required filaments are normalized by material family (e.g.{' '}
+                <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px]">PLA Basic</code> →{' '}
+                <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px]">PLA</code>) and
+                compared against live AMS trays and the external spool using perceptual{' '}
+                <strong>CIELAB ΔE76</strong> color distance (stripping Bambu&apos;s alpha channel).
+                Colors within <strong>ΔE ≤ 18</strong> count as an exact match.
               </p>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5 space-y-1.5">
@@ -301,9 +307,15 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
                 </div>
                 <ol className="list-decimal space-y-1 pl-4 text-xs text-zinc-300">
                   <li>Open PrintQueue in Safari.</li>
-                  <li>Tap the <strong>Share</strong> icon in the toolbar.</li>
-                  <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
-                  <li>Tap <strong>Add</strong> to install as a standalone app.</li>
+                  <li>
+                    Tap the <strong>Share</strong> icon in the toolbar.
+                  </li>
+                  <li>
+                    Scroll down and tap <strong>Add to Home Screen</strong>.
+                  </li>
+                  <li>
+                    Tap <strong>Add</strong> to install as a standalone app.
+                  </li>
                 </ol>
               </div>
 
@@ -314,8 +326,12 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
                 </div>
                 <ol className="list-decimal space-y-1 pl-4 text-xs text-zinc-300">
                   <li>Open PrintQueue in Chrome.</li>
-                  <li>Tap the <strong>⋮ menu</strong> in the top-right corner.</li>
-                  <li>Tap <strong>Install app</strong> (or <strong>Add to Home screen</strong>).</li>
+                  <li>
+                    Tap the <strong>⋮ menu</strong> in the top-right corner.
+                  </li>
+                  <li>
+                    Tap <strong>Install app</strong> (or <strong>Add to Home screen</strong>).
+                  </li>
                   <li>Confirm to enable system share integration.</li>
                 </ol>
               </div>
@@ -331,12 +347,14 @@ export function DocsDialog({ open, onOpenChange }: DocsDialogProps) {
                 <code className="rounded bg-zinc-950 px-1 py-0.5 text-[11px] text-zinc-200">
                   /share
                 </code>{' '}
-                as a Web Share Target. Share any model link from{' '}
-                <strong>MakerWorld</strong>, <strong>Printables</strong>, or{' '}
-                <strong>Thingiverse</strong> straight to <strong>PrintQueue</strong> and Quick Capture opens pre-filled with the URL, title, and notes.
+                as a Web Share Target. Share any model link from <strong>MakerWorld</strong>,{' '}
+                <strong>Printables</strong>, or <strong>Thingiverse</strong> straight to{' '}
+                <strong>PrintQueue</strong> and Quick Capture opens pre-filled with the URL, title,
+                and notes.
               </p>
               <p className="text-[11px] text-zinc-400">
-                On iOS Safari, Home Screen apps do not expose Web Share Target — copy the link and tap the floating <strong>+</strong> button to paste it into Quick Capture.
+                On iOS Safari, Home Screen apps do not expose Web Share Target — copy the link and
+                tap the floating <strong>+</strong> button to paste it into Quick Capture.
               </p>
             </div>
 

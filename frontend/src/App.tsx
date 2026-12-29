@@ -283,7 +283,10 @@ export default function App() {
         {loading ? (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
             {[1, 2, 3, 4].map((i) => (
-              <div key={i} className="h-64 animate-pulse rounded-2xl border border-zinc-800 bg-zinc-900/50" />
+              <div
+                key={i}
+                className="h-64 animate-pulse rounded-2xl border border-zinc-800 bg-zinc-900/50"
+              />
             ))}
           </div>
         ) : items.length === 0 ? (
@@ -293,7 +296,8 @@ export default function App() {
             </div>
             <h2 className="text-lg font-semibold text-zinc-100">Your print queue is empty</h2>
             <p className="mt-1 max-w-md text-sm text-zinc-400">
-              Capture an idea before you forget it, paste a MakerWorld/Printables link, or upload a .3mf file to inspect plates and match against your P2S AMS.
+              Capture an idea before you forget it, paste a MakerWorld/Printables link, or upload a
+              .3mf file to inspect plates and match against your P2S AMS.
             </p>
             <Button className="mt-5" onClick={() => setCaptureOpen(true)}>
               <Plus className="h-4 w-4" /> Add your first print

@@ -171,7 +171,11 @@ export function ItemDetailSheet({
 
           {/* Actions */}
           <div className="flex flex-wrap gap-2">
-            <Button onClick={handleOpenStudio} disabled={!canOpenStudio} className="flex-1 min-w-[180px]">
+            <Button
+              onClick={handleOpenStudio}
+              disabled={!canOpenStudio}
+              className="flex-1 min-w-[180px]"
+            >
               <Box className="h-4 w-4" />
               Open in Bambu Studio
             </Button>

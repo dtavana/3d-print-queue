@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{Cursor, Read};
 
 use quick_xml::events::Event;
-use quick_xml::Reader;
+use quick_xml::{Reader, XmlVersion};
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
@@ -51,7 +51,7 @@ pub fn parse_3mf_bytes(bytes: &[u8], file_id: &str) -> anyhow::Result<ParsedThre
     let mut entry_names = Vec::with_capacity(archive.len());
     for i in 0..archive.len() {
         let entry = archive.by_index(i)?;
-        entry_names.push(entry.name().to_string());
+        entry_names.push(entry.name()?.to_string());
     }
 
     let is_sliced = entry_names.iter().any(|name| {
@@ -88,9 +88,20 @@ pub fn parse_3mf_bytes(bytes: &[u8], file_id: &str) -> anyhow::Result<ParsedThre
         }
     }
 
-    let slice_xml = read_entry_string(&mut archive, "Metadata/slice_info.config", MAX_CONFIG_BYTES).ok();
-    let model_xml = read_entry_string(&mut archive, "Metadata/model_settings.config", MAX_CONFIG_BYTES).ok();
-    let project_json = read_entry_string(&mut archive, "Metadata/project_settings.config", MAX_CONFIG_BYTES).ok();
+    let slice_xml =
+        read_entry_string(&mut archive, "Metadata/slice_info.config", MAX_CONFIG_BYTES).ok();
+    let model_xml = read_entry_string(
+        &mut archive,
+        "Metadata/model_settings.config",
+        MAX_CONFIG_BYTES,
+    )
+    .ok();
+    let project_json = read_entry_string(
+        &mut archive,
+        "Metadata/project_settings.config",
+        MAX_CONFIG_BYTES,
+    )
+    .ok();
 
     let mut plates = if let Some(xml) = slice_xml.as_deref() {
         parse_slice_info(xml)
@@ -159,8 +170,15 @@ pub fn parse_3mf_bytes(bytes: &[u8], file_id: &str) -> anyhow::Result<ParsedThre
     }
 
     let total_estimated_seconds = {
-        let sum: i64 = plates.iter().filter_map(|p| p.estimated_print_seconds).sum();
-        if sum > 0 { Some(sum) } else { None }
+        let sum: i64 = plates
+            .iter()
+            .filter_map(|p| p.estimated_print_seconds)
+            .sum();
+        if sum > 0 {
+            Some(sum)
+        } else {
+            None
+        }
     };
 
     let primary_thumbnail_filename = plates
@@ -179,9 +197,10 @@ pub fn parse_3mf_bytes(bytes: &[u8], file_id: &str) -> anyhow::Result<ParsedThre
 }
 
 fn merge_filament(acc: &mut Vec<ParsedFilament>, next: ParsedFilament) {
-    if let Some(existing) = acc.iter_mut().find(|f| {
-        f.material.eq_ignore_ascii_case(&next.material) && f.color_hex == next.color_hex
-    }) {
+    if let Some(existing) = acc
+        .iter_mut()
+        .find(|f| f.material.eq_ignore_ascii_case(&next.material) && f.color_hex == next.color_hex)
+    {
         match (existing.grams, next.grams) {
             (Some(a), Some(b)) => existing.grams = Some(((a + b) * 100.0).round() / 100.0),
             (None, Some(b)) => existing.grams = Some(b),
@@ -232,7 +251,7 @@ fn parse_slice_info(xml: &str) -> Vec<ParsedPlate> {
 
     loop {
         match reader.read_event() {
-            Ok(Event::Start(e)) if e.name().as_ref() == b"plate" => {
+            Ok(Event::Start(e)) if e.name().as_ref() == "plate" => {
                 current = Some(ParsedPlate {
                     plate_index: (plates.len() + 1) as i64,
                     name: format!("Plate {}", plates.len() + 1),
@@ -242,14 +261,24 @@ fn parse_slice_info(xml: &str) -> Vec<ParsedPlate> {
                     filaments: Vec::new(),
                 });
             }
-            Ok(Event::Empty(e)) if e.name().as_ref() == b"metadata" => {
+            Ok(Event::Empty(e)) if e.name().as_ref() == "metadata" => {
                 if let Some(plate) = current.as_mut() {
                     let mut key = None;
                     let mut value = None;
                     for attr in e.attributes().flatten() {
                         match attr.key.as_ref() {
-                            b"key" => key = attr.unescape_value().ok().map(|v| v.to_string()),
-                            b"value" => value = attr.unescape_value().ok().map(|v| v.to_string()),
+                            "key" => {
+                                key = attr
+                                    .normalized_value(XmlVersion::Implicit1_0)
+                                    .ok()
+                                    .map(|v| v.to_string())
+                            }
+                            "value" => {
+                                value = attr
+                                    .normalized_value(XmlVersion::Implicit1_0)
+                                    .ok()
+                                    .map(|v| v.to_string())
+                            }
                             _ => {}
                         }
                     }
@@ -271,21 +300,31 @@ fn parse_slice_info(xml: &str) -> Vec<ParsedPlate> {
                     }
                 }
             }
-            Ok(Event::Empty(e)) if e.name().as_ref() == b"filament" => {
+            Ok(Event::Empty(e)) if e.name().as_ref() == "filament" => {
                 if let Some(plate) = current.as_mut() {
                     let mut material = None;
                     let mut color_hex = None;
                     let mut grams = None;
                     for attr in e.attributes().flatten() {
                         match attr.key.as_ref() {
-                            b"type" => material = attr.unescape_value().ok().map(|v| v.to_string()),
-                            b"color" => {
+                            "type" => {
+                                material = attr
+                                    .normalized_value(XmlVersion::Implicit1_0)
+                                    .ok()
+                                    .map(|v| v.to_string())
+                            }
+                            "color" => {
                                 color_hex = attr
-                                    .unescape_value()
+                                    .normalized_value(XmlVersion::Implicit1_0)
                                     .ok()
                                     .and_then(|v| normalize_hex_color(&v));
                             }
-                            b"used_g" => grams = attr.unescape_value().ok().and_then(|v| v.parse::<f64>().ok()),
+                            "used_g" => {
+                                grams = attr
+                                    .normalized_value(XmlVersion::Implicit1_0)
+                                    .ok()
+                                    .and_then(|v| v.parse::<f64>().ok())
+                            }
                             _ => {}
                         }
                     }
@@ -298,7 +337,7 @@ fn parse_slice_info(xml: &str) -> Vec<ParsedPlate> {
                     }
                 }
             }
-            Ok(Event::End(e)) if e.name().as_ref() == b"plate" => {
+            Ok(Event::End(e)) if e.name().as_ref() == "plate" => {
                 if let Some(plate) = current.take() {
                     plates.push(plate);
                 }
@@ -322,18 +361,28 @@ fn parse_model_settings(xml: &str) -> Vec<(i64, String)> {
 
     loop {
         match reader.read_event() {
-            Ok(Event::Start(e)) if e.name().as_ref() == b"plate" => {
+            Ok(Event::Start(e)) if e.name().as_ref() == "plate" => {
                 in_plate = true;
                 idx = None;
                 name = None;
             }
-            Ok(Event::Empty(e)) if in_plate && e.name().as_ref() == b"metadata" => {
+            Ok(Event::Empty(e)) if in_plate && e.name().as_ref() == "metadata" => {
                 let mut key = None;
                 let mut value = None;
                 for attr in e.attributes().flatten() {
                     match attr.key.as_ref() {
-                        b"key" => key = attr.unescape_value().ok().map(|v| v.to_string()),
-                        b"value" => value = attr.unescape_value().ok().map(|v| v.to_string()),
+                        "key" => {
+                            key = attr
+                                .normalized_value(XmlVersion::Implicit1_0)
+                                .ok()
+                                .map(|v| v.to_string())
+                        }
+                        "value" => {
+                            value = attr
+                                .normalized_value(XmlVersion::Implicit1_0)
+                                .ok()
+                                .map(|v| v.to_string())
+                        }
                         _ => {}
                     }
                 }
@@ -345,7 +394,7 @@ fn parse_model_settings(xml: &str) -> Vec<(i64, String)> {
                     }
                 }
             }
-            Ok(Event::End(e)) if e.name().as_ref() == b"plate" => {
+            Ok(Event::End(e)) if e.name().as_ref() == "plate" => {
                 if let Some(plate_idx) = idx {
                     plates.push((
                         plate_idx,
@@ -454,7 +503,10 @@ mod tests {
         assert_eq!(parsed.plates.len(), 1);
         assert_eq!(parsed.plates[0].name, "Main Bracket");
         assert_eq!(parsed.plates[0].filament_grams, Some(42.5));
-        assert_eq!(parsed.plates[0].thumbnail_filename.as_deref(), Some("abc_plate_1.png"));
+        assert_eq!(
+            parsed.plates[0].thumbnail_filename.as_deref(),
+            Some("abc_plate_1.png")
+        );
         assert_eq!(parsed.extracted_thumbnails.len(), 1);
         assert_eq!(parsed.extracted_thumbnails[0].0, "abc_plate_1.png");
         assert!(parsed.extracted_thumbnails[0].1.starts_with(b"\x89PNG"));
@@ -478,7 +530,10 @@ mod tests {
 
         let bytes = build_zip(&[
             ("Metadata/model_settings.config", model_settings.as_bytes()),
-            ("Metadata/project_settings.config", project_settings.as_bytes()),
+            (
+                "Metadata/project_settings.config",
+                project_settings.as_bytes(),
+            ),
             ("Metadata/thumbnail.png", b"\x89PNG\r\n\x1a\nthumb"),
         ]);
 
@@ -487,7 +542,10 @@ mod tests {
         assert_eq!(parsed.plates.len(), 2);
         assert_eq!(parsed.plates[0].name, "Lid");
         assert_eq!(parsed.plates[1].name, "Base");
-        assert_eq!(parsed.primary_thumbnail_filename.as_deref(), Some("unsliced_thumb.png"));
+        assert_eq!(
+            parsed.primary_thumbnail_filename.as_deref(),
+            Some("unsliced_thumb.png")
+        );
         assert_eq!(parsed.extracted_thumbnails.len(), 1);
         assert_eq!(parsed.filaments.len(), 2);
         assert_eq!(parsed.filaments[0].material, "PETG");

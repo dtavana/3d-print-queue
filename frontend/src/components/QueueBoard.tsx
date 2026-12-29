@@ -61,9 +61,7 @@ function StageColumn({
               Drop prints here
             </div>
           ) : (
-            items.map((item) => (
-              <PrintCard key={item.id} item={item} onSelect={onSelect} />
-            ))
+            items.map((item) => <PrintCard key={item.id} item={item} onSelect={onSelect} />)
           )}
         </div>
       </SortableContext>

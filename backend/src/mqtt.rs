@@ -177,7 +177,11 @@ impl MqttManager {
                 let r_topic = report_topic.clone();
                 let req_topic = request_topic.clone();
                 tokio::spawn(async move {
-                    if subscribe_client.subscribe(&r_topic, QoS::AtMostOnce).await.is_ok() {
+                    if subscribe_client
+                        .subscribe(&r_topic, QoS::AtMostOnce)
+                        .await
+                        .is_ok()
+                    {
                         let pushall = serde_json::json!({
                             "pushing": { "sequence_id": "0", "command": "pushall" }
                         });
@@ -410,9 +414,10 @@ pub fn merge_bambu_report(state: &mut PrinterLiveState, payload: &Value) {
     if let Some(v) = print.get("spd_lvl").and_then(parse_opt_i32) {
         state.speed_level = Some(v);
     }
-    if let Some(v) = print.get("nozzle_diameter").and_then(|v| {
-        parse_non_empty_string(v).or_else(|| v.as_f64().map(|n| n.to_string()))
-    }) {
+    if let Some(v) = print
+        .get("nozzle_diameter")
+        .and_then(|v| parse_non_empty_string(v).or_else(|| v.as_f64().map(|n| n.to_string())))
+    {
         state.nozzle_diameter = Some(v);
     }
     if let Some(v) = print.get("nozzle_type").and_then(parse_non_empty_string) {

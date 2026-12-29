@@ -36,7 +36,13 @@ pub fn compute_signature(file_id: &str, filename: &str, exp: i64, secret: &[u8])
     hex::encode(mac.finalize().into_bytes())
 }
 
-pub fn verify_signature(file_id: &str, filename: &str, exp: i64, sig_hex: &str, secret: &[u8]) -> bool {
+pub fn verify_signature(
+    file_id: &str,
+    filename: &str,
+    exp: i64,
+    sig_hex: &str,
+    secret: &[u8],
+) -> bool {
     let now = Utc::now().timestamp();
     if exp < now {
         return false;
@@ -77,13 +83,26 @@ mod tests {
             secret,
             900,
         );
-        assert!(signed_url.starts_with("https://prints.example.com/api/public/files/file-1/my%20part.3mf?exp="));
+        assert!(signed_url
+            .starts_with("https://prints.example.com/api/public/files/file-1/my%20part.3mf?exp="));
         let sig = signed_url.split("sig=").nth(1).unwrap();
         assert!(verify_signature("file-1", "my part.3mf", exp, sig, secret));
         assert!(!verify_signature("file-2", "my part.3mf", exp, sig, secret));
         assert!(!verify_signature("file-1", "other.3mf", exp, sig, secret));
-        assert!(!verify_signature("file-1", "my part.3mf", exp + 1, sig, secret));
-        assert!(!verify_signature("file-1", "my part.3mf", exp, "deadbeef", secret));
+        assert!(!verify_signature(
+            "file-1",
+            "my part.3mf",
+            exp + 1,
+            sig,
+            secret
+        ));
+        assert!(!verify_signature(
+            "file-1",
+            "my part.3mf",
+            exp,
+            "deadbeef",
+            secret
+        ));
     }
 
     #[test]
@@ -96,7 +115,9 @@ mod tests {
 
     #[test]
     fn builds_bambu_studio_uri() {
-        let uri = build_bambu_studio_url("https://prints.example.com/api/public/files/f1/part.3mf?exp=1&sig=abc");
+        let uri = build_bambu_studio_url(
+            "https://prints.example.com/api/public/files/f1/part.3mf?exp=1&sig=abc",
+        );
         assert!(uri.starts_with("bambustudio://open?file=https%3A%2F%2Fprints.example.com"));
     }
 }

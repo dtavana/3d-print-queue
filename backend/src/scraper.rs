@@ -50,7 +50,10 @@ pub fn validate_public_url(raw_url: &str) -> anyhow::Result<Url> {
 
     // Reject obvious local hostnames
     let lower_host = host.to_ascii_lowercase();
-    if lower_host == "localhost" || lower_host.ends_with(".local") || lower_host.ends_with(".internal") {
+    if lower_host == "localhost"
+        || lower_host.ends_with(".local")
+        || lower_host.ends_with(".internal")
+    {
         anyhow::bail!("private/local URLs are not allowed");
     }
 
@@ -143,8 +146,8 @@ pub async fn scrape_url(raw_url: &str) -> anyhow::Result<ScrapedMetadata> {
                 .filter(|s| !s.is_empty())
         });
 
-    let description = meta_content("og:description", false)
-        .or_else(|| meta_content("description", true));
+    let description =
+        meta_content("og:description", false).or_else(|| meta_content("description", true));
 
     let image_url = meta_content("og:image", false)
         .or_else(|| meta_content("twitter:image", true))
@@ -208,9 +211,18 @@ mod tests {
 
     #[test]
     fn detects_known_model_sites() {
-        assert_eq!(detect_site("https://makerworld.com/en/models/123"), "makerworld");
-        assert_eq!(detect_site("https://www.printables.com/model/456"), "printables");
-        assert_eq!(detect_site("https://www.thingiverse.com/thing:789"), "thingiverse");
+        assert_eq!(
+            detect_site("https://makerworld.com/en/models/123"),
+            "makerworld"
+        );
+        assert_eq!(
+            detect_site("https://www.printables.com/model/456"),
+            "printables"
+        );
+        assert_eq!(
+            detect_site("https://www.thingiverse.com/thing:789"),
+            "thingiverse"
+        );
         assert_eq!(detect_site("https://thangs.com/designer/foo"), "thangs");
         assert_eq!(detect_site("https://example.com/model"), "other");
     }
