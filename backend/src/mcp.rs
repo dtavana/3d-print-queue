@@ -1217,6 +1217,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resolve_base_url_prefers_request_host_over_public_base_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/printqueue_unused")
+            .unwrap();
+        let state = make_test_state(dir.path(), pool, 1024);
+
+        let mut headers = HeaderMap::new();
+        assert_eq!(
+            resolve_base_url(&state, &headers),
+            "https://prints.example.test"
+        );
+
+        headers.insert(
+            header::HOST,
+            "prints.internal.example.test".parse().unwrap(),
+        );
+        headers.insert("x-forwarded-proto", "https".parse().unwrap());
+        assert_eq!(
+            resolve_base_url(&state, &headers),
+            "https://prints.internal.example.test"
+        );
+
+        headers.insert(
+            "x-forwarded-host",
+            "lan.internal.example.test:8443".parse().unwrap(),
+        );
+        assert_eq!(
+            resolve_base_url(&state, &headers),
+            "https://lan.internal.example.test:8443"
+        );
+
+        // Invalid headers fall back to configured public_base_url.
+        headers.insert(
+            "x-forwarded-host",
+            "evil.example.test/path".parse().unwrap(),
+        );
+        headers.insert(header::HOST, "bad host@example".parse().unwrap());
+        assert_eq!(
+            resolve_base_url(&state, &headers),
+            "https://prints.example.test"
+        );
+    }
+
+    #[tokio::test]
     async fn extract_signed_upload_bytes_parses_raw_and_multipart_3mf() {
         let dir = tempfile::tempdir().unwrap();
         let pool = PgPoolOptions::new()

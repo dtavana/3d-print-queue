@@ -426,17 +426,7 @@ async fn scrape_url_preview(Json(req): Json<ScrapeRequest>) -> Result<impl IntoR
 }
 
 pub(crate) fn resolve_base_url(state: &AppState, headers: &HeaderMap) -> String {
-    state.config.public_base_url.clone().unwrap_or_else(|| {
-        let host = headers
-            .get(header::HOST)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("127.0.0.1:8080");
-        let proto = headers
-            .get("x-forwarded-proto")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("http");
-        format!("{proto}://{host}")
-    })
+    resolve_upload_base_url(state, headers)
 }
 
 pub(crate) async fn create_studio_link_for_item(
@@ -456,7 +446,7 @@ pub(crate) async fn create_studio_link_for_item(
             &state.config.signing_secret,
             900,
         );
-        let studio_url = build_bambu_studio_url(&signed_url);
+        let studio_url = build_bambu_studio_url(&signed_url, Some(&filename));
         return Ok(StudioLinkResponse {
             studio_url,
             download_url: Some(format!("/api/files/{file_id}/download")),
@@ -466,7 +456,7 @@ pub(crate) async fn create_studio_link_for_item(
     }
 
     if let Some(source_url) = item.source_url {
-        let studio_url = build_bambu_studio_url(&source_url);
+        let studio_url = build_bambu_studio_url(&source_url, None);
         return Ok(StudioLinkResponse {
             studio_url,
             download_url: None,
@@ -503,14 +493,14 @@ fn is_valid_host_authority(host: &str) -> bool {
             .any(|c| c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#' | '@'))
 }
 
-/// Resolves the origin used for signed upload URLs.
+/// Resolves the origin used for signed download and upload URLs.
 ///
-/// Intentionally prefers the incoming MCP request's `X-Forwarded-Host` / `Host`
-/// (and `X-Forwarded-Proto`) over `PUBLIC_BASE_URL` so uploads hit the same origin
-/// the client reached `/mcp` on (e.g., an internal LAN/Tailscale host to avoid
-/// public proxy limits, or the public host automatically when off-LAN). By contrast,
-/// `resolve_base_url` (used for Bambu Studio links) prefers `PUBLIC_BASE_URL` so
-/// desktop Studio clients can always fetch the signed download.
+/// Intentionally prefers the incoming request's `X-Forwarded-Host` / `Host`
+/// (and `X-Forwarded-Proto`) over `PUBLIC_BASE_URL` so both signed uploads and
+/// Bambu Studio handoff downloads hit the same origin the client connected on
+/// (e.g., an internal LAN/Tailscale host to avoid public proxy auth/limits, or
+/// the public host automatically when off-LAN). Falls back to `PUBLIC_BASE_URL`
+/// when request host headers are absent or invalid.
 pub(crate) fn resolve_upload_base_url(state: &AppState, headers: &HeaderMap) -> String {
     let forwarded_host = headers
         .get("x-forwarded-host")
