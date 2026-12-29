@@ -30,6 +30,16 @@ pub fn build_bambu_studio_url(target_url: &str) -> String {
     format!("bambustudio://open?file={encoded}")
 }
 
+/// Builds the macOS Bambu Studio custom-scheme handoff URL.
+///
+/// Bambu Studio on macOS strips `bambustudioopen://` and runs `curl_easy_unescape`
+/// (which decodes `%XX` sequences but leaves `+` literal), so we strictly percent-encode
+/// everything outside the RFC 3986 unreserved set for lossless round-tripping.
+pub fn build_bambu_studio_macos_url(target_url: &str) -> String {
+    let encoded = encode_uri_component(target_url);
+    format!("bambustudioopen://{encoded}")
+}
+
 pub fn compute_signature(file_id: &str, filename: &str, exp: i64, secret: &[u8]) -> String {
     let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts any key length");
     mac.update(format!("{file_id}:{filename}:{exp}").as_bytes());
@@ -103,10 +113,21 @@ pub fn verify_signature(
 }
 
 fn encode_path_segment(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for byte in segment.bytes() {
-        let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.');
-        if safe {
+    percent_encode_with(segment, |b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
+    })
+}
+
+fn encode_uri_component(input: &str) -> String {
+    percent_encode_with(input, |b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~')
+    })
+}
+
+fn percent_encode_with(input: &str, is_safe: impl Fn(u8) -> bool) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if is_safe(byte) {
             out.push(byte as char);
         } else {
             out.push('%');
@@ -166,6 +187,48 @@ mod tests {
             "https://prints.example.com/api/public/files/f1/part.3mf?exp=1&sig=abc",
         );
         assert!(uri.starts_with("bambustudio://open?file=https%3A%2F%2Fprints.example.com"));
+    }
+
+    fn decode_percent(input: &str) -> String {
+        let bytes = input.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' && i + 2 < bytes.len() {
+                if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                    if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                        out.push(val);
+                        i += 3;
+                        continue;
+                    }
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        String::from_utf8(out).expect("decoded percent string should be valid utf-8")
+    }
+
+    #[test]
+    fn builds_bambu_studio_macos_uri_for_signed_download() {
+        let target = "https://prints.example.com/api/public/files/f1/my%20part.3mf?exp=1700000900&sig=deadbeef";
+        let uri = build_bambu_studio_macos_url(target);
+        assert!(uri.starts_with("bambustudioopen://https%3A%2F%2Fprints.example.com"));
+        let encoded = uri.strip_prefix("bambustudioopen://").unwrap();
+        assert!(encoded.contains("%2520"));
+        assert!(encoded.contains("%3Fexp%3D1700000900%26sig%3Ddeadbeef"));
+        assert_eq!(decode_percent(encoded), target);
+    }
+
+    #[test]
+    fn builds_bambu_studio_macos_uri_with_spaces_and_plus() {
+        let target = "https://prints.example.com/models/part v1+final~test.3mf?q=a b+c";
+        let uri = build_bambu_studio_macos_url(target);
+        let encoded = uri.strip_prefix("bambustudioopen://").unwrap();
+        assert!(encoded.contains("part%20v1%2Bfinal~test.3mf"));
+        assert!(encoded.contains("q%3Da%20b%2Bc"));
+        assert!(!encoded.contains('+'));
+        assert_eq!(decode_percent(encoded), target);
     }
 
     #[test]

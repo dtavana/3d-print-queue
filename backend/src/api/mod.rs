@@ -32,8 +32,8 @@ use crate::mqtt::{test_printer_connection, MqttManager};
 use crate::scraper;
 use crate::storage::BlobStore;
 use crate::studio::{
-    build_bambu_studio_url, sign_file_url, sign_upload_url, verify_signature,
-    verify_upload_signature,
+    build_bambu_studio_macos_url, build_bambu_studio_url, sign_file_url, sign_upload_url,
+    verify_signature, verify_upload_signature,
 };
 use crate::threemf::parse_3mf_bytes;
 
@@ -457,8 +457,10 @@ pub(crate) async fn create_studio_link_for_item(
             900,
         );
         let studio_url = build_bambu_studio_url(&signed_url);
+        let studio_url_macos = build_bambu_studio_macos_url(&signed_url);
         return Ok(StudioLinkResponse {
             studio_url,
+            studio_url_macos,
             download_url: Some(format!("/api/files/{file_id}/download")),
             filename: Some(filename),
             expires_at: Some(exp),
@@ -467,8 +469,10 @@ pub(crate) async fn create_studio_link_for_item(
 
     if let Some(source_url) = item.source_url {
         let studio_url = build_bambu_studio_url(&source_url);
+        let studio_url_macos = build_bambu_studio_macos_url(&source_url);
         return Ok(StudioLinkResponse {
             studio_url,
+            studio_url_macos,
             download_url: None,
             filename: None,
             expires_at: None,

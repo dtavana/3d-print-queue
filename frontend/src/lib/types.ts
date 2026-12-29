@@ -147,6 +147,7 @@ export interface ScrapedMetadata {
 
 export interface StudioLinkResponse {
   studio_url: string
+  studio_url_macos?: string
   download_url: string | null
   filename: string | null
   expires_at: number | null
