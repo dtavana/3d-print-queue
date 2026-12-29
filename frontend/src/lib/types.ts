@@ -26,8 +26,21 @@ export interface PrinterLiveState {
   subtask_name: string | null
   gcode_file: string | null
   nozzle_temper: number | null
+  nozzle_target_temper: number | null
   bed_temper: number | null
+  bed_target_temper: number | null
   chamber_temper: number | null
+  cooling_fan_pct: number | null
+  aux_fan_pct: number | null
+  chamber_fan_pct: number | null
+  speed_level: number | null
+  nozzle_diameter: string | null
+  nozzle_type: string | null
+  wifi_signal: string | null
+  ams_humidity: number | null
+  ams_temp: number | null
+  active_tray_id: string | null
+  hms_alerts: string[]
   ams_trays: AmsTray[]
   external_spool: AmsTray | null
   last_error: string | null

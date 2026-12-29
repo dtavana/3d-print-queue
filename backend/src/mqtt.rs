@@ -318,6 +318,40 @@ pub async fn test_printer_connection(printer: &PrinterRecord) -> Result<PrinterL
         .map_err(|_| "timed out waiting for P2S telemetry on port 8883".to_string())?
 }
 
+fn parse_opt_f64(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+}
+
+fn parse_opt_i32(value: &Value) -> Option<i32> {
+    value
+        .as_i64()
+        .map(|n| n as i32)
+        .or_else(|| value.as_u64().map(|n| n as i32))
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse::<i32>().ok()))
+}
+
+fn parse_opt_u64(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_i64().and_then(|n| u64::try_from(n).ok()))
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+}
+
+fn parse_fan_pct(value: &Value) -> Option<i32> {
+    let raw = parse_opt_i32(value)?.clamp(0, 15);
+    Some(((raw as f64) * 100.0 / 15.0).round() as i32)
+}
+
+fn parse_non_empty_string(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// Pure delta-merge parser for Bambu Lab `device/<serial>/report` JSON payloads.
 pub fn merge_bambu_report(state: &mut PrinterLiveState, payload: &Value) {
     let Some(print) = payload.get("print") else {
@@ -349,71 +383,137 @@ pub fn merge_bambu_report(state: &mut PrinterLiveState, payload: &Value) {
     if let Some(v) = print.get("gcode_file").and_then(|v| v.as_str()) {
         state.gcode_file = Some(v.to_string());
     }
-    if let Some(v) = print.get("nozzle_temper").and_then(|v| v.as_f64()) {
+    if let Some(v) = print.get("nozzle_temper").and_then(parse_opt_f64) {
         state.nozzle_temper = Some(v);
     }
-    if let Some(v) = print.get("bed_temper").and_then(|v| v.as_f64()) {
+    if let Some(v) = print.get("nozzle_target_temper").and_then(parse_opt_f64) {
+        state.nozzle_target_temper = Some(v);
+    }
+    if let Some(v) = print.get("bed_temper").and_then(parse_opt_f64) {
         state.bed_temper = Some(v);
     }
-    if let Some(v) = print.get("chamber_temper").and_then(|v| v.as_f64()) {
+    if let Some(v) = print.get("bed_target_temper").and_then(parse_opt_f64) {
+        state.bed_target_temper = Some(v);
+    }
+    if let Some(v) = print.get("chamber_temper").and_then(parse_opt_f64) {
         state.chamber_temper = Some(v);
     }
+    if let Some(v) = print.get("cooling_fan_speed").and_then(parse_fan_pct) {
+        state.cooling_fan_pct = Some(v);
+    }
+    if let Some(v) = print.get("big_fan1_speed").and_then(parse_fan_pct) {
+        state.aux_fan_pct = Some(v);
+    }
+    if let Some(v) = print.get("big_fan2_speed").and_then(parse_fan_pct) {
+        state.chamber_fan_pct = Some(v);
+    }
+    if let Some(v) = print.get("spd_lvl").and_then(parse_opt_i32) {
+        state.speed_level = Some(v);
+    }
+    if let Some(v) = print.get("nozzle_diameter").and_then(|v| {
+        parse_non_empty_string(v).or_else(|| v.as_f64().map(|n| n.to_string()))
+    }) {
+        state.nozzle_diameter = Some(v);
+    }
+    if let Some(v) = print.get("nozzle_type").and_then(parse_non_empty_string) {
+        state.nozzle_type = Some(v);
+    }
+    if let Some(v) = print.get("wifi_signal").and_then(parse_non_empty_string) {
+        state.wifi_signal = Some(v);
+    }
 
-    if let Some(ams_units) = print
-        .get("ams")
-        .and_then(|a| a.get("ams"))
-        .and_then(|u| u.as_array())
-    {
-        let mut trays = Vec::new();
-        for unit in ams_units {
-            let ams_id = unit
-                .get("id")
-                .and_then(|v| v.as_str().and_then(|s| s.parse::<u8>().ok()).or_else(|| v.as_u64().map(|n| n as u8)))
-                .unwrap_or(0);
-            let letter = (b'A' + (ams_id % 26)) as char;
+    if let Some(ams) = print.get("ams") {
+        if let Some(tray_now_val) = ams.get("tray_now") {
+            let parsed = parse_non_empty_string(tray_now_val)
+                .or_else(|| tray_now_val.as_u64().map(|n| n.to_string()))
+                .or_else(|| tray_now_val.as_i64().map(|n| n.to_string()));
+            state.active_tray_id = parsed.filter(|s| s != "255");
+        }
 
-            if let Some(raw_trays) = unit.get("tray").and_then(|t| t.as_array()) {
-                for tray in raw_trays {
-                    let Some(material) = tray
-                        .get("tray_type")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.trim().is_empty())
-                    else {
-                        continue;
-                    };
-                    let tray_id = tray
-                        .get("id")
-                        .and_then(|v| v.as_str().and_then(|s| s.parse::<u8>().ok()).or_else(|| v.as_u64().map(|n| n as u8)))
-                        .unwrap_or(0);
-                    let color_hex = tray
-                        .get("tray_color")
-                        .and_then(|v| v.as_str())
-                        .and_then(normalize_hex_color);
-                    let remain_pct = tray
-                        .get("remain")
-                        .and_then(|v| v.as_i64())
-                        .filter(|&r| r >= 0)
-                        .map(|r| r as i32);
-                    let name = tray
-                        .get("tray_sub_brands")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.trim().is_empty())
-                        .map(str::to_string);
-
-                    trays.push(AmsTray {
-                        slot_label: format!("AMS {letter}{}", tray_id + 1),
-                        ams_id: Some(ams_id),
-                        tray_id,
-                        is_external: false,
-                        material: material.to_string(),
-                        color_hex,
-                        remain_pct,
-                        name,
-                    });
+        if let Some(ams_units) = ams.get("ams").and_then(|u| u.as_array()) {
+            if let Some(first_unit) = ams_units.first() {
+                if let Some(v) = first_unit.get("humidity").and_then(parse_opt_i32) {
+                    state.ams_humidity = Some(v);
+                }
+                if let Some(v) = first_unit.get("temp").and_then(parse_opt_f64) {
+                    state.ams_temp = Some(v);
                 }
             }
+
+            let mut trays = Vec::new();
+            let mut saw_tray_array = false;
+            for unit in ams_units {
+                let ams_id = unit
+                    .get("id")
+                    .and_then(|v| {
+                        v.as_str()
+                            .and_then(|s| s.parse::<u8>().ok())
+                            .or_else(|| v.as_u64().map(|n| n as u8))
+                    })
+                    .unwrap_or(0);
+                let letter = (b'A' + (ams_id % 26)) as char;
+
+                if let Some(raw_trays) = unit.get("tray").and_then(|t| t.as_array()) {
+                    saw_tray_array = true;
+                    for tray in raw_trays {
+                        let Some(material) = tray
+                            .get("tray_type")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                        else {
+                            continue;
+                        };
+                        let tray_id = tray
+                            .get("id")
+                            .and_then(|v| {
+                                v.as_str()
+                                    .and_then(|s| s.parse::<u8>().ok())
+                                    .or_else(|| v.as_u64().map(|n| n as u8))
+                            })
+                            .unwrap_or(0);
+                        let color_hex = tray
+                            .get("tray_color")
+                            .and_then(|v| v.as_str())
+                            .and_then(normalize_hex_color);
+                        let remain_pct = tray
+                            .get("remain")
+                            .and_then(|v| v.as_i64())
+                            .filter(|&r| r >= 0)
+                            .map(|r| r as i32);
+                        let name = tray
+                            .get("tray_sub_brands")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_string);
+
+                        trays.push(AmsTray {
+                            slot_label: format!("AMS {letter}{}", tray_id + 1),
+                            ams_id: Some(ams_id),
+                            tray_id,
+                            is_external: false,
+                            material: material.to_string(),
+                            color_hex,
+                            remain_pct,
+                            name,
+                        });
+                    }
+                }
+            }
+            if saw_tray_array {
+                state.ams_trays = trays;
+            }
         }
-        state.ams_trays = trays;
+    }
+
+    if let Some(hms_entries) = print.get("hms").and_then(|v| v.as_array()) {
+        state.hms_alerts = hms_entries
+            .iter()
+            .filter_map(|entry| {
+                let attr = entry.get("attr").and_then(parse_opt_u64)?;
+                let code = entry.get("code").and_then(parse_opt_u64)?;
+                Some(format!("HMS_{attr:08X}_{code:08X}"))
+            })
+            .collect();
     }
 
     if let Some(vt) = print.get("vt_tray") {
@@ -465,10 +565,23 @@ mod tests {
                 "total_layer_num": 300,
                 "subtask_name": "Gridfinity Bin",
                 "nozzle_temper": 220.5,
+                "nozzle_target_temper": 220.0,
                 "bed_temper": 60.0,
+                "bed_target_temper": 60.0,
+                "chamber_temper": 34.5,
+                "cooling_fan_speed": "15",
+                "big_fan1_speed": 9,
+                "big_fan2_speed": "0",
+                "spd_lvl": 2,
+                "nozzle_diameter": "0.4",
+                "nozzle_type": "hardened_steel",
+                "wifi_signal": "-54dBm",
                 "ams": {
+                    "tray_now": "0",
                     "ams": [{
                         "id": "0",
+                        "humidity": "4",
+                        "temp": "27.8",
                         "tray": [
                             { "id": "0", "tray_type": "PLA", "tray_color": "000000FF", "remain": 75, "tray_sub_brands": "PLA Basic" },
                             { "id": "1", "tray_type": "" },
@@ -480,7 +593,10 @@ mod tests {
                     "tray_type": "TPU",
                     "tray_color": "00AAFFFF",
                     "remain": 100
-                }
+                },
+                "hms": [
+                    { "attr": 0x0300_0D00, "code": 0x0001_0003 }
+                ]
             }
         });
 
@@ -488,6 +604,22 @@ mod tests {
         assert!(state.online);
         assert_eq!(state.gcode_state.as_deref(), Some("RUNNING"));
         assert_eq!(state.mc_percent, Some(42));
+        assert_eq!(state.nozzle_temper, Some(220.5));
+        assert_eq!(state.nozzle_target_temper, Some(220.0));
+        assert_eq!(state.bed_temper, Some(60.0));
+        assert_eq!(state.bed_target_temper, Some(60.0));
+        assert_eq!(state.chamber_temper, Some(34.5));
+        assert_eq!(state.cooling_fan_pct, Some(100));
+        assert_eq!(state.aux_fan_pct, Some(60));
+        assert_eq!(state.chamber_fan_pct, Some(0));
+        assert_eq!(state.speed_level, Some(2));
+        assert_eq!(state.nozzle_diameter.as_deref(), Some("0.4"));
+        assert_eq!(state.nozzle_type.as_deref(), Some("hardened_steel"));
+        assert_eq!(state.wifi_signal.as_deref(), Some("-54dBm"));
+        assert_eq!(state.ams_humidity, Some(4));
+        assert_eq!(state.ams_temp, Some(27.8));
+        assert_eq!(state.active_tray_id.as_deref(), Some("0"));
+        assert_eq!(state.hms_alerts, vec!["HMS_03000D00_00010003"]);
         assert_eq!(state.ams_trays.len(), 2);
         assert_eq!(state.ams_trays[0].slot_label, "AMS A1");
         assert_eq!(state.ams_trays[0].color_hex.as_deref(), Some("#000000"));
@@ -498,10 +630,54 @@ mod tests {
             Some("TPU")
         );
 
-        // Partial delta updates progress without wiping AMS trays
+        // Partial delta updates progress without wiping telemetry or AMS trays
         let delta = serde_json::json!({ "print": { "mc_percent": 43, "layer_num": 121 } });
         merge_bambu_report(&mut state, &delta);
         assert_eq!(state.mc_percent, Some(43));
+        assert_eq!(state.layer_num, Some(121));
+        assert_eq!(state.nozzle_target_temper, Some(220.0));
+        assert_eq!(state.bed_target_temper, Some(60.0));
+        assert_eq!(state.cooling_fan_pct, Some(100));
+        assert_eq!(state.aux_fan_pct, Some(60));
+        assert_eq!(state.chamber_fan_pct, Some(0));
+        assert_eq!(state.speed_level, Some(2));
+        assert_eq!(state.nozzle_diameter.as_deref(), Some("0.4"));
+        assert_eq!(state.nozzle_type.as_deref(), Some("hardened_steel"));
+        assert_eq!(state.wifi_signal.as_deref(), Some("-54dBm"));
+        assert_eq!(state.ams_humidity, Some(4));
+        assert_eq!(state.ams_temp, Some(27.8));
+        assert_eq!(state.active_tray_id.as_deref(), Some("0"));
+        assert_eq!(state.hms_alerts, vec!["HMS_03000D00_00010003"]);
         assert_eq!(state.ams_trays.len(), 2);
+
+        // AMS humidity/temp delta without tray list preserves trays; tray_now=255 clears active tray
+        let ams_delta = serde_json::json!({
+            "print": {
+                "cooling_fan_speed": 12,
+                "ams": { "tray_now": "255", "ams": [{ "id": "0", "humidity": 5, "temp": 29.0 }] }
+            }
+        });
+        merge_bambu_report(&mut state, &ams_delta);
+        assert_eq!(state.cooling_fan_pct, Some(80));
+        assert_eq!(state.ams_humidity, Some(5));
+        assert_eq!(state.ams_temp, Some(29.0));
+        assert_eq!(state.active_tray_id, None);
+        assert_eq!(state.ams_trays.len(), 2);
+
+        // External spool active via numeric tray_now, and empty hms clears alerts
+        let ext_and_clear = serde_json::json!({
+            "print": {
+                "ams": { "tray_now": 254 },
+                "hms": []
+            }
+        });
+        merge_bambu_report(&mut state, &ext_and_clear);
+        assert_eq!(state.active_tray_id.as_deref(), Some("254"));
+        assert!(state.hms_alerts.is_empty());
+
+        // Empty tray_now clears active tray
+        let empty_tray = serde_json::json!({ "print": { "ams": { "tray_now": "" } } });
+        merge_bambu_report(&mut state, &empty_tray);
+        assert_eq!(state.active_tray_id, None);
     }
 }
