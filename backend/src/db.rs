@@ -6,11 +6,9 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::matching::{
-    delta_e_76, evaluate_item_match, match_job_to_item, normalize_material, JobMatchCandidate,
-    JobMatchSource,
+    deduplicate_filaments, evaluate_item_match, filament_colors_match, match_job_to_item,
+    normalize_material, JobMatchCandidate, JobMatchSource,
 };
-
-const FILAMENT_COLOR_MATCH_DELTA_E: f64 = 18.0;
 use crate::models::{
     AmsTray, CreateItemRequest, CreatePrinterRequest, FilamentInput, ItemFilamentResponse,
     ItemFileResponse, ItemPlateResponse, ItemPriority, ItemStage, PrintItemResponse,
@@ -313,6 +311,10 @@ pub async fn get_item(
     let thumb_path: Option<String> = row.get("thumbnail_path");
     let match_input = select_filaments_for_ams_match(&filaments);
     let ams_match = evaluate_item_match(&match_input, trays, external_spool);
+    let (plate_level_filaments, item_level_raw): (Vec<_>, Vec<_>) =
+        filaments.into_iter().partition(|f| f.plate_id.is_some());
+    let mut response_filaments = plate_level_filaments;
+    response_filaments.extend(deduplicate_filaments(&item_level_raw));
 
     Ok(Some(PrintItemResponse {
         id: row.get("id"),
@@ -342,7 +344,7 @@ pub async fn get_item(
         completed_at: row.get("completed_at"),
         files,
         plates,
-        filaments,
+        filaments: response_filaments,
         ams_match,
     }))
 }
@@ -629,18 +631,6 @@ pub async fn update_plate(
     Ok(true)
 }
 
-fn filament_colors_match(a: Option<&str>, b: Option<&str>) -> bool {
-    match (a, b) {
-        (Some(hex_a), Some(hex_b)) => {
-            hex_a.eq_ignore_ascii_case(hex_b)
-                || delta_e_76(hex_a, hex_b)
-                    .map(|d| d <= FILAMENT_COLOR_MATCH_DELTA_E)
-                    .unwrap_or(false)
-        }
-        _ => true,
-    }
-}
-
 fn find_matching_manual_color_name(
     manual_rows: &[(String, Option<String>, Option<String>)],
     material: &str,
@@ -664,32 +654,11 @@ fn select_filaments_for_ams_match(filaments: &[ItemFilamentResponse]) -> Vec<Ite
         .filter(|f| f.plate_id.is_none())
         .cloned()
         .collect();
-    let base = if item_level.is_empty() {
-        filaments.to_vec()
+    if item_level.is_empty() {
+        deduplicate_filaments(filaments)
     } else {
-        item_level
-    };
-
-    let three_mf_rows: Vec<(String, Option<String>)> = base
-        .iter()
-        .filter(|f| f.source == "3mf")
-        .map(|f| (normalize_material(&f.material), f.color_hex.clone()))
-        .collect();
-    if three_mf_rows.is_empty() {
-        return base;
+        deduplicate_filaments(&item_level)
     }
-
-    base.into_iter()
-        .filter(|f| {
-            if f.source != "manual" {
-                return true;
-            }
-            let mat = normalize_material(&f.material);
-            !three_mf_rows.iter().any(|(tm_mat, tm_hex)| {
-                *tm_mat == mat && filament_colors_match(f.color_hex.as_deref(), tm_hex.as_deref())
-            })
-        })
-        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1602,5 +1571,196 @@ mod tests {
         }
         let _ = delete_printer(&pool, &p1.id).await;
         let _ = delete_printer(&pool, &p2.id).await;
+    }
+
+    #[tokio::test]
+    async fn deduplicates_manual_and_3mf_filaments_on_write_and_read() {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            eprintln!("Skipping Postgres integration test (TEST_DATABASE_URL not set)");
+            return;
+        };
+        let pool = init_pool(&url).await.unwrap();
+
+        let id = create_item(
+            &pool,
+            CreateItemRequest {
+                title: "Filament Dedupe Test".to_string(),
+                notes: "".to_string(),
+                stage: Some("idea".to_string()),
+                priority: None,
+                source_url: None,
+                source_site: None,
+                thumbnail_url: None,
+                quantity_target: Some(1),
+                printer_id: None,
+                tags: vec![],
+                estimated_print_seconds: None,
+                filaments: vec![
+                    FilamentInput {
+                        material: "PLA".to_string(),
+                        color_hex: Some("#112233".to_string()),
+                        color_name: Some("Deep Navy".to_string()),
+                        grams: Some(30.0),
+                    },
+                    FilamentInput {
+                        material: "PLA Basic".to_string(),
+                        color_hex: None,
+                        color_name: None,
+                        grams: None,
+                    },
+                    FilamentInput {
+                        material: "PETG".to_string(),
+                        color_hex: Some("#ffffff".to_string()),
+                        color_name: None,
+                        grams: Some(12.5),
+                    },
+                    FilamentInput {
+                        material: "TPU".to_string(),
+                        color_hex: Some("#FF0000".to_string()),
+                        color_name: None,
+                        grams: Some(10.0),
+                    },
+                ],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        let sample_bytes = crate::threemf::build_sample_sliced_3mf();
+        let file_id = Uuid::new_v4().to_string();
+        let parsed = crate::threemf::parse_3mf_bytes(&sample_bytes, &file_id).unwrap();
+        record_uploaded_file(
+            &pool,
+            &file_id,
+            &id,
+            "sample.3mf",
+            "sample.3mf",
+            "3mf",
+            sample_bytes.len() as i64,
+            Some(&parsed),
+        )
+        .await
+        .unwrap();
+
+        let raw_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM item_filaments WHERE item_id = $1")
+                .bind(&id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(raw_count, 2);
+
+        let item = get_item(&pool, &id, &[], None).await.unwrap().unwrap();
+        assert_eq!(item.filaments.len(), 2);
+        assert!(item
+            .filaments
+            .iter()
+            .all(|f| f.plate_id.is_none() && f.source == "3mf"));
+        let pla = item
+            .filaments
+            .iter()
+            .find(|f| f.material == "PLA" && f.color_hex.as_deref() == Some("#112233"))
+            .unwrap();
+        assert_eq!(pla.color_name.as_deref(), Some("Deep Navy"));
+        assert!(item
+            .filaments
+            .iter()
+            .any(|f| f.material == "PETG" && f.color_hex.as_deref() == Some("#FFFFFF")));
+        assert_eq!(item.ams_match.matched_slots.len(), 2);
+
+        // Legacy duplicated DB rows inserted directly are deduplicated on read
+        for (mat, hex) in [
+            ("PLA", Some("#112233")),
+            ("PLA Basic", Some("#151515")),
+            ("PETG", None),
+            ("TPU", Some("#FF0000")),
+        ] {
+            sqlx::query(
+                "INSERT INTO item_filaments (id, item_id, plate_id, material, color_hex, color_name, grams, source)
+                 VALUES ($1, $2, NULL, $3, $4, NULL, NULL, 'manual')",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(&id)
+            .bind(mat)
+            .bind(hex)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let legacy_item = get_item(&pool, &id, &[], None).await.unwrap().unwrap();
+        let legacy_item_level: Vec<&ItemFilamentResponse> = legacy_item
+            .filaments
+            .iter()
+            .filter(|f| f.plate_id.is_none())
+            .collect();
+        assert_eq!(legacy_item_level.len(), 3);
+        assert_eq!(legacy_item.ams_match.matched_slots.len(), 3);
+        assert!(legacy_item_level.iter().any(|f| {
+            f.source == "3mf" && f.material == "PLA" && f.color_hex.as_deref() == Some("#112233")
+        }));
+        assert!(legacy_item_level.iter().any(|f| {
+            f.source == "3mf" && f.material == "PETG" && f.color_hex.as_deref() == Some("#FFFFFF")
+        }));
+        assert!(legacy_item_level.iter().any(|f| {
+            f.source == "manual" && f.material == "TPU" && f.color_hex.as_deref() == Some("#FF0000")
+        }));
+
+        // Empty-metadata .3mf preserves existing manual rows
+        let bare_id = create_item(
+            &pool,
+            CreateItemRequest {
+                title: "Bare 3MF Test".to_string(),
+                notes: "".to_string(),
+                stage: Some("idea".to_string()),
+                priority: None,
+                source_url: None,
+                source_site: None,
+                thumbnail_url: None,
+                quantity_target: Some(1),
+                printer_id: None,
+                tags: vec![],
+                estimated_print_seconds: None,
+                filaments: vec![FilamentInput {
+                    material: "TPU".to_string(),
+                    color_hex: Some("#FF0000".to_string()),
+                    color_name: None,
+                    grams: Some(10.0),
+                }],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        let bare_parsed = ParsedThreeMf {
+            is_sliced: false,
+            primary_thumbnail_filename: None,
+            total_estimated_seconds: None,
+            plates: vec![],
+            filaments: vec![],
+            extracted_thumbnails: vec![],
+        };
+        record_uploaded_file(
+            &pool,
+            &Uuid::new_v4().to_string(),
+            &bare_id,
+            "bare.3mf",
+            "bare.3mf",
+            "3mf",
+            128,
+            Some(&bare_parsed),
+        )
+        .await
+        .unwrap();
+
+        let bare_item = get_item(&pool, &bare_id, &[], None).await.unwrap().unwrap();
+        assert_eq!(bare_item.filaments.len(), 1);
+        assert_eq!(bare_item.filaments[0].source, "manual");
+        assert_eq!(bare_item.filaments[0].material, "TPU");
+
+        let _ = delete_item(&pool, &id).await;
+        let _ = delete_item(&pool, &bare_id).await;
     }
 }
