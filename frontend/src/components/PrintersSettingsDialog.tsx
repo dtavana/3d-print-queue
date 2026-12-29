@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { CheckCircle2, Loader2, Trash2, Wifi, WifiOff } from 'lucide-react'
+import { CheckCircle2, ChevronDown, ChevronRight, ExternalLink, HelpCircle, Loader2, Trash2, Wifi, WifiOff } from 'lucide-react'
 import { api } from '@/lib/api'
+import { getPrinterModelInfo, PRINTER_MODELS } from '@/lib/printerModels'
 import type { Printer, PrinterLiveState } from '@/lib/types'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
@@ -28,9 +29,12 @@ export function PrintersSettingsDialog({
   const [lanIp, setLanIp] = useState('')
   const [accessCode, setAccessCode] = useState('')
   const [saving, setSaving] = useState(false)
+  const [showHints, setShowHints] = useState(false)
   const [testingId, setTestingId] = useState<string | null>(null)
   const [testResult, setTestResult] = useState<Record<string, { ok: boolean; text: string }>>({})
   const [error, setError] = useState<string | null>(null)
+
+  const selectedModel = getPrinterModelInfo(model)
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -169,11 +173,28 @@ export function PrintersSettingsDialog({
             <h3 className="text-sm font-medium text-zinc-200">Add Printer</h3>
             <div className="grid grid-cols-2 gap-2">
               <Input placeholder="Name (e.g. Desk P2S)" value={name} onChange={(e) => setName(e.target.value)} required />
-              <Input placeholder="Model (e.g. P2S)" value={model} onChange={(e) => setModel(e.target.value)} />
+              <select
+                aria-label="Printer model"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                className="flex h-9 w-full rounded-lg border border-zinc-800 bg-zinc-900/90 px-3 py-1 text-sm text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {PRINTER_MODELS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <Input placeholder="LAN IP (e.g. 192.168.1.50)" value={lanIp} onChange={(e) => setLanIp(e.target.value)} required />
-              <Input placeholder="Serial Number" value={serial} onChange={(e) => setSerial(e.target.value)} required />
+              <Input
+                placeholder="Serial Number"
+                className="uppercase font-mono"
+                value={serial}
+                onChange={(e) => setSerial(e.target.value.toUpperCase())}
+                required
+              />
             </div>
             <Input
               type="password"
@@ -182,6 +203,73 @@ export function PrintersSettingsDialog({
               onChange={(e) => setAccessCode(e.target.value)}
               required
             />
+            <div className="rounded-lg border border-zinc-800/80 bg-zinc-950/50">
+              <button
+                type="button"
+                onClick={() => setShowHints((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-zinc-300 hover:text-zinc-100 cursor-pointer"
+                aria-expanded={showHints}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <HelpCircle className="h-3.5 w-3.5 text-zinc-400" />
+                  Where do I find these? ({selectedModel.label})
+                </span>
+                {showHints ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-zinc-500" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-zinc-500" />
+                )}
+              </button>
+              {showHints && (
+                <div className="space-y-1.5 border-t border-zinc-800/80 px-3 py-2.5 text-xs text-zinc-400">
+                  <p>
+                    <span className="font-medium text-zinc-200">LAN IP:</span> {selectedModel.lanIp}
+                  </p>
+                  <p>
+                    <span className="font-medium text-zinc-200">Access Code:</span> {selectedModel.accessCode}
+                  </p>
+                  <p>
+                    <span className="font-medium text-zinc-200">Serial Number:</span> {selectedModel.serial}
+                  </p>
+                  {selectedModel.note && (
+                    <p className="rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-1.5 text-amber-200">
+                      {selectedModel.note}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    <a
+                      href={selectedModel.wikiUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 hover:underline"
+                    >
+                      {selectedModel.label === 'Other' ? 'LAN Mode Wiki' : `${selectedModel.label} Wiki`}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                    <a
+                      href={selectedModel.serialWikiUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 hover:underline"
+                    >
+                      Find Serial Number
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                    {selectedModel.label !== 'Other' && (
+                      <a
+                        href={selectedModel.lanWikiUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 hover:underline"
+                      >
+                        LAN Only Guide
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
             {error && <p className="text-xs text-red-300">{error}</p>}
             <div className="flex justify-end">
               <Button type="submit" size="sm" disabled={saving}>
