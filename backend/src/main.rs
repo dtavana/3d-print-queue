@@ -3,6 +3,7 @@ mod config;
 mod db;
 mod error;
 mod matching;
+mod mcp;
 mod models;
 mod mqtt;
 mod prototype_hooks;

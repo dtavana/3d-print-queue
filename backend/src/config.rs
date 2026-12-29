@@ -24,6 +24,7 @@ pub struct AppConfig {
     pub public_base_url: Option<String>,
     pub s3: Option<S3Config>,
     pub signing_secret: Vec<u8>,
+    pub mcp_api_token: Option<String>,
 }
 
 impl AppConfig {
@@ -50,6 +51,10 @@ impl AppConfig {
 
         let s3 = load_s3_config()?;
         let signing_secret = load_or_create_secret(&data_dir, s3.is_some())?;
+        let mcp_api_token = env::var("MCP_API_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         Ok(Self {
             port,
@@ -59,6 +64,7 @@ impl AppConfig {
             public_base_url,
             s3,
             signing_secret,
+            mcp_api_token,
         })
     }
 }
