@@ -47,8 +47,8 @@ pub struct AppState {
 
 pub fn build_router(state: AppState) -> Router {
     let index_file = state.config.frontend_dir.join("index.html");
-    let spa_service = ServeDir::new(&state.config.frontend_dir)
-        .not_found_service(ServeFile::new(index_file));
+    let spa_service =
+        ServeDir::new(&state.config.frontend_dir).not_found_service(ServeFile::new(index_file));
 
     Router::new()
         .route("/api/health", get(health))
@@ -78,6 +78,12 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/files/{file_id}/download", get(download_file))
         .route("/api/thumbnails/{filename}", get(get_thumbnail))
+        .route(
+            "/mcp",
+            post(crate::mcp::handle_mcp_post)
+                .get(crate::mcp::handle_mcp_get)
+                .layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
         .fallback_service(spa_service)
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
@@ -155,14 +161,12 @@ async fn create_item(
     let downloaded_thumb = if let Some(ref url) = req.thumbnail_url {
         if url.starts_with("http://") || url.starts_with("https://") {
             match scraper::download_thumbnail(url).await {
-                Ok((filename, bytes)) => {
-                    state
-                        .storage
-                        .put(&format!("thumbnails/{filename}"), bytes)
-                        .await
-                        .ok()
-                        .map(|()| filename)
-                }
+                Ok((filename, bytes)) => state
+                    .storage
+                    .put(&format!("thumbnails/{filename}"), bytes)
+                    .await
+                    .ok()
+                    .map(|()| filename),
                 Err(_) => None,
             }
         } else {
@@ -250,6 +254,96 @@ async fn update_plate(
     Ok(Json(item))
 }
 
+pub(crate) fn validate_upload_filename(
+    orig_name: &str,
+) -> Result<(String, String, &'static str), AppError> {
+    let safe_orig = PathBuf::from(orig_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("upload.bin")
+        .to_string();
+
+    let ext = PathBuf::from(&safe_orig)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let file_type = match ext.as_str() {
+        "3mf" => "3mf",
+        "stl" => "stl",
+        "step" | "stp" => "step",
+        "png" | "jpg" | "jpeg" | "webp" => "image",
+        _ => {
+            return Err(AppError::BadRequest(format!(
+                "unsupported file extension '.{ext}'; expected .3mf, .stl, .step, or image"
+            )));
+        }
+    };
+
+    Ok((safe_orig, ext, file_type))
+}
+
+pub(crate) async fn store_uploaded_bytes(
+    state: &AppState,
+    item_id: &str,
+    orig_name: &str,
+    bytes: Vec<u8>,
+) -> Result<String, AppError> {
+    let (safe_orig, ext, file_type) = validate_upload_filename(orig_name)?;
+
+    let file_id = Uuid::new_v4().to_string();
+    let stored_name = format!("{file_id}.{ext}");
+    let object_key = if file_type == "image" {
+        format!("thumbnails/{stored_name}")
+    } else {
+        format!("files/{stored_name}")
+    };
+    let byte_len = bytes.len() as i64;
+    state
+        .storage
+        .put(&object_key, bytes.clone())
+        .await
+        .map_err(|e| AppError::Internal(format!("failed to store file: {e}")))?;
+
+    let parsed_3mf = if file_type == "3mf" {
+        match parse_3mf_bytes(&bytes, &file_id) {
+            Ok(parsed) => {
+                for (thumb_name, thumb_bytes) in &parsed.extracted_thumbnails {
+                    if let Err(err) = state
+                        .storage
+                        .put(&format!("thumbnails/{thumb_name}"), thumb_bytes.clone())
+                        .await
+                    {
+                        tracing::warn!(thumbnail = %thumb_name, error = %err, "failed to persist extracted thumbnail");
+                    }
+                }
+                Some(parsed)
+            }
+            Err(err) => {
+                tracing::warn!(file = %safe_orig, error = %err, "3MF parse failed; storing raw file");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    db::record_uploaded_file(
+        &state.pool,
+        &file_id,
+        item_id,
+        &safe_orig,
+        &stored_name,
+        file_type,
+        byte_len,
+        parsed_3mf.as_ref(),
+    )
+    .await?;
+
+    Ok(file_id)
+}
+
 async fn upload_file(
     State(state): State<AppState>,
     Path(item_id): Path<String>,
@@ -269,87 +363,18 @@ async fn upload_file(
         let Some(orig_name) = field.file_name().map(str::to_string) else {
             continue;
         };
-        let safe_orig = PathBuf::from(&orig_name)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("upload.bin")
-            .to_string();
-
-        let ext = PathBuf::from(&safe_orig)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-
-        let file_type = match ext.as_str() {
-            "3mf" => "3mf",
-            "stl" => "stl",
-            "step" | "stp" => "step",
-            "png" | "jpg" | "jpeg" | "webp" => "image",
-            _ => {
-                return Err(AppError::BadRequest(format!(
-                    "unsupported file extension '.{ext}'; expected .3mf, .stl, .step, or image"
-                )));
-            }
-        };
-
         let bytes = field
             .bytes()
             .await
             .map_err(|e| AppError::BadRequest(format!("failed reading file bytes: {e}")))?;
-
-        let file_id = Uuid::new_v4().to_string();
-        let stored_name = format!("{file_id}.{ext}");
-        let object_key = if file_type == "image" {
-            format!("thumbnails/{stored_name}")
-        } else {
-            format!("files/{stored_name}")
-        };
-        state
-            .storage
-            .put(&object_key, bytes.to_vec())
-            .await
-            .map_err(|e| AppError::Internal(format!("failed to store file: {e}")))?;
-
-        let parsed_3mf = if file_type == "3mf" {
-            match parse_3mf_bytes(&bytes, &file_id) {
-                Ok(parsed) => {
-                    for (thumb_name, thumb_bytes) in &parsed.extracted_thumbnails {
-                        if let Err(err) = state
-                            .storage
-                            .put(&format!("thumbnails/{thumb_name}"), thumb_bytes.clone())
-                            .await
-                        {
-                            tracing::warn!(thumbnail = %thumb_name, error = %err, "failed to persist extracted thumbnail");
-                        }
-                    }
-                    Some(parsed)
-                }
-                Err(err) => {
-                    tracing::warn!(file = %safe_orig, error = %err, "3MF parse failed; storing raw file");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-
-        db::record_uploaded_file(
-            &state.pool,
-            &file_id,
-            &item_id,
-            &safe_orig,
-            &stored_name,
-            file_type,
-            bytes.len() as i64,
-            parsed_3mf.as_ref(),
-        )
-        .await?;
+        store_uploaded_bytes(&state, &item_id, &orig_name, bytes.to_vec()).await?;
         uploaded = true;
     }
 
     if !uploaded {
-        return Err(AppError::BadRequest("no file found in multipart body".to_string()));
+        return Err(AppError::BadRequest(
+            "no file found in multipart body".to_string(),
+        ));
     }
 
     let (trays, ext) = state.mqtt.get_primary_ams().await;
@@ -368,13 +393,66 @@ struct ScrapeRequest {
     url: String,
 }
 
-async fn scrape_url_preview(
-    Json(req): Json<ScrapeRequest>,
-) -> Result<impl IntoResponse, AppError> {
+async fn scrape_url_preview(Json(req): Json<ScrapeRequest>) -> Result<impl IntoResponse, AppError> {
     let meta = scraper::scrape_url(&req.url)
         .await
         .map_err(|e| AppError::BadRequest(format!("failed to fetch link metadata: {e}")))?;
     Ok(Json(meta))
+}
+
+pub(crate) fn resolve_base_url(state: &AppState, headers: &HeaderMap) -> String {
+    state.config.public_base_url.clone().unwrap_or_else(|| {
+        let host = headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("127.0.0.1:8080");
+        let proto = headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("http");
+        format!("{proto}://{host}")
+    })
+}
+
+pub(crate) async fn create_studio_link_for_item(
+    state: &AppState,
+    item_id: &str,
+    base_url: &str,
+) -> Result<StudioLinkResponse, AppError> {
+    let item = db::get_item(&state.pool, item_id, &[], None)
+        .await?
+        .ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+
+    if let Some((file_id, filename)) = db::get_latest_3mf_for_item(&state.pool, item_id).await? {
+        let (signed_url, exp) = sign_file_url(
+            base_url,
+            &file_id,
+            &filename,
+            &state.config.signing_secret,
+            900,
+        );
+        let studio_url = build_bambu_studio_url(&signed_url);
+        return Ok(StudioLinkResponse {
+            studio_url,
+            download_url: Some(format!("/api/files/{file_id}/download")),
+            filename: Some(filename),
+            expires_at: Some(exp),
+        });
+    }
+
+    if let Some(source_url) = item.source_url {
+        let studio_url = build_bambu_studio_url(&source_url);
+        return Ok(StudioLinkResponse {
+            studio_url,
+            download_url: None,
+            filename: None,
+            expires_at: None,
+        });
+    }
+
+    Err(AppError::BadRequest(
+        "item has no .3mf file or source URL to open in Bambu Studio".to_string(),
+    ))
 }
 
 async fn create_studio_link(
@@ -382,51 +460,9 @@ async fn create_studio_link(
     headers: HeaderMap,
     Path(item_id): Path<String>,
 ) -> Result<impl IntoResponse, AppError> {
-    let item = db::get_item(&state.pool, &item_id, &[], None)
-        .await?
-        .ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
-
-    if let Some((file_id, filename)) = db::get_latest_3mf_for_item(&state.pool, &item_id).await? {
-        let base_url = state.config.public_base_url.clone().unwrap_or_else(|| {
-            let host = headers
-                .get(header::HOST)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("127.0.0.1:8080");
-            let proto = headers
-                .get("x-forwarded-proto")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("http");
-            format!("{proto}://{host}")
-        });
-        let (signed_url, exp) = sign_file_url(
-            &base_url,
-            &file_id,
-            &filename,
-            &state.config.signing_secret,
-            900,
-        );
-        let studio_url = build_bambu_studio_url(&signed_url);
-        return Ok(Json(StudioLinkResponse {
-            studio_url,
-            download_url: Some(format!("/api/files/{file_id}/download")),
-            filename: Some(filename),
-            expires_at: Some(exp),
-        }));
-    }
-
-    if let Some(source_url) = item.source_url {
-        let studio_url = build_bambu_studio_url(&source_url);
-        return Ok(Json(StudioLinkResponse {
-            studio_url,
-            download_url: None,
-            filename: None,
-            expires_at: None,
-        }));
-    }
-
-    Err(AppError::BadRequest(
-        "item has no .3mf file or source URL to open in Bambu Studio".to_string(),
-    ))
+    let base_url = resolve_base_url(&state, &headers);
+    let resp = create_studio_link_for_item(&state, &item_id, &base_url).await?;
+    Ok(Json(resp))
 }
 
 #[derive(Deserialize)]
@@ -549,7 +585,10 @@ async fn create_printer(
     }
     let rec = db::create_printer(&state.pool, req).await?;
     state.mqtt.restart_printer(rec.clone()).await;
-    Ok((StatusCode::CREATED, Json(db::to_printer_response(rec, None))))
+    Ok((
+        StatusCode::CREATED,
+        Json(db::to_printer_response(rec, None)),
+    ))
 }
 
 async fn update_printer(
