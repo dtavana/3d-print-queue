@@ -949,7 +949,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "create_studio_link",
-            "description": "Generate an expiring HMAC-signed bambustudio://open?file=... handoff URL for a print item's latest .3mf file (or source URL fallback).",
+            "description": "Generate expiring HMAC-signed Bambu Studio handoff URLs for a print item's latest .3mf file (or source URL fallback), returning both studio_url (bambustudio://open?file=...&name=... for Windows/Linux) and studio_url_mac (bambustudioopen://...&name=... for macOS).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

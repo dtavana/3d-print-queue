@@ -18,7 +18,7 @@ This matches the `~/src/homelab` GitOps conventions (see `~/src/homelab/.agents/
   - `GARAGE_RPC_SECRET`: `$(openssl rand -hex 32)`
 - **`printqueue-secrets.sops.yaml`** (`printqueue-system`):
   - `DATABASE_URL`: `postgres://printqueue:<password>@homelab-postgres-rw.postgres-system.svc.cluster.local:5432/printqueue`
-  - `SIGNING_SECRET`: `$(openssl rand -hex 32)` (signs 15-minute `bambustudio://` URLs)
+  - `SIGNING_SECRET`: `$(openssl rand -hex 32)` (signs 15-minute `bambustudio://` / `bambustudioopen://` URLs)
   - `S3_ACCESS_KEY_ID` & `S3_SECRET_ACCESS_KEY`: generated in the one-time Garage bootstrap below
 
 ## One-Time Garage Bootstrap
@@ -39,5 +39,11 @@ kubectl exec -n garage-system garage-0 -- /garage bucket allow --read --write --
 
 ## Pangolin / Newt Routing
 - Route your domain to `http://printqueue.printqueue-system.svc.cluster.local:8080`.
-- **Recommended bypass rule:** Allow unauthenticated access to `/api/public/files/*` (one-click **Open in Bambu Studio** `bambustudio://open?file=...` downloads) and `/api/public/uploads/*` (MCP signed file uploads). Both endpoints enforce expiring 15-minute HMAC-SHA256 signatures.
+- **Required bypass rules:** Bypass proxy authentication for **`/api/public/files/*/*`** in Pangolin (its `Path` matcher is segment-based; use `/api/public/files/*` for prefix-based proxies) — required for **Open in Bambu Studio**, which hands off `bambustudioopen://<encoded_url>&name=<filename>` on macOS and `bambustudio://open?file=<encoded_url>&name=<filename>` on Windows/Linux (the Linux AppImage registers both) — and **`/api/public/uploads/*/*`** (or `/api/public/uploads/*` for prefix-based proxies) for MCP signed file uploads. Bambu Studio and upload clients run without browser session cookies, so without the bypass rule the proxy rejects requests with `HTTP 401 Unauthorized`. Both endpoints enforce expiring 15-minute HMAC-SHA256 signatures.
+  Verify the bypass rule is active before testing in Bambu Studio:
+  ```bash
+  # Expect HTTP 403 ("invalid or expired download signature") from PrintQueue,
+  # NOT HTTP 401 or a 302 login redirect from the auth proxy.
+  curl -i "https://prints.example.com/api/public/files/test/test.3mf?exp=0&sig=bad"
+  ```
 - Ensure the pod can reach your P2S LAN IP on TCP port `8883` (keep Bambu Cloud / Handy enabled — LAN-only mode is not required).

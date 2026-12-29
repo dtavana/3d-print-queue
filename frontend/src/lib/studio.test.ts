@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isMacPlatform, selectStudioUrl } from './studio'
+import { isMacPlatform, selectStudioLink, selectStudioUrl } from './studio'
 
 const SAMPLE_LINK = {
   studio_url: 'bambustudio://open?file=https%3A%2F%2Fprints.example.test%2Fpart.3mf&name=part.3mf',
@@ -7,6 +7,23 @@ const SAMPLE_LINK = {
 }
 
 describe('isMacPlatform', () => {
+  it('prefers userAgentData.platform when present', () => {
+    expect(
+      isMacPlatform({
+        platform: 'Linux x86_64',
+        userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+        userAgentData: { platform: 'macOS' },
+      }),
+    ).toBe(true)
+    expect(
+      isMacPlatform({
+        platform: 'MacIntel',
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)',
+        userAgentData: { platform: 'Windows' },
+      }),
+    ).toBe(false)
+  })
+
   it('returns true for macOS desktop browsers', () => {
     expect(
       isMacPlatform({
@@ -52,6 +69,44 @@ describe('isMacPlatform', () => {
         userAgent: 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
       }),
     ).toBe(false)
+  })
+})
+
+describe('selectStudioLink', () => {
+  it('returns macOS scheme and url when studio_url_mac is present', () => {
+    const mac = {
+      platform: 'MacIntel',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15',
+    }
+    expect(selectStudioLink(SAMPLE_LINK, mac)).toEqual({
+      url: SAMPLE_LINK.studio_url_mac,
+      scheme: 'bambustudioopen://',
+      isMac: true,
+    })
+  })
+
+  it('falls back to studio_url on macOS when studio_url_mac is omitted', () => {
+    const mac = {
+      platform: 'MacIntel',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15',
+    }
+    expect(selectStudioLink({ studio_url: SAMPLE_LINK.studio_url }, mac)).toEqual({
+      url: SAMPLE_LINK.studio_url,
+      scheme: 'bambustudio://',
+      isMac: true,
+    })
+  })
+
+  it('returns bambustudio:// on Windows and Linux', () => {
+    const windows = {
+      platform: 'Win32',
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0',
+    }
+    expect(selectStudioLink(SAMPLE_LINK, windows)).toEqual({
+      url: SAMPLE_LINK.studio_url,
+      scheme: 'bambustudio://',
+      isMac: false,
+    })
   })
 })
 

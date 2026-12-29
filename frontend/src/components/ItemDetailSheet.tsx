@@ -14,7 +14,7 @@ import {
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { formatAmsBadgeLabel, formatBytes, formatDuration, STAGES } from '@/lib/ams'
-import { selectStudioUrl } from '@/lib/studio'
+import { selectStudioLink, type StudioScheme } from '@/lib/studio'
 import type { ItemStage, PrintItem } from '@/lib/types'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
@@ -39,8 +39,19 @@ export function ItemDetailSheet({
   const [notesDraft, setNotesDraft] = useState('')
   const [editingNotes, setEditingNotes] = useState(false)
   const [uploading, setUploading] = useState(false)
-  const [studioStatus, setStudioStatus] = useState<string | null>(null)
+  const [studioLaunch, setStudioLaunch] = useState<{
+    scheme: StudioScheme
+    isMac: boolean
+  } | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  const resetKey = `${item?.id ?? ''}:${open}`
+  const [prevResetKey, setPrevResetKey] = useState(resetKey)
+  if (resetKey !== prevResetKey) {
+    setPrevResetKey(resetKey)
+    setStudioLaunch(null)
+    setError(null)
+  }
 
   if (!item) return null
 
@@ -50,11 +61,12 @@ export function ItemDetailSheet({
 
   const handleOpenStudio = async () => {
     setError(null)
-    setStudioStatus(null)
+    setStudioLaunch(null)
     try {
       const link = await api.createStudioLink(item.id)
-      window.location.href = selectStudioUrl(link)
-      setStudioStatus('Sent to Bambu Studio. Blocked? Use Download.')
+      const target = selectStudioLink(link)
+      setStudioLaunch({ scheme: target.scheme, isMac: target.isMac })
+      window.location.href = target.url
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not build Bambu Studio link')
     }
@@ -198,9 +210,55 @@ export function ItemDetailSheet({
             )}
           </div>
 
-          {studioStatus && (
-            <div className="rounded-lg border border-success-border bg-success-surface px-3 py-2 text-xs text-success-foreground">
-              {studioStatus}
+          {studioLaunch && (
+            <div
+              role="status"
+              className="rounded-lg border border-success-border bg-success-surface px-3 py-2 text-xs text-success-foreground space-y-1.5"
+            >
+              <p className="font-medium">
+                Sent to Bambu Studio via{' '}
+                <code className="rounded bg-card px-1 py-0.5 font-mono text-[11px] text-foreground">
+                  {studioLaunch.scheme}
+                </code>
+                {studioLaunch.scheme === 'bambustudioopen://' ? ' (macOS)' : ''}.
+              </p>
+              <details className="text-secondary-foreground">
+                <summary className="cursor-pointer font-medium text-success-foreground hover:underline">
+                  Nothing opened or download failed?
+                </summary>
+                <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-secondary-foreground">
+                  <li>
+                    <strong className="text-foreground">OS scheme blocked or missing:</strong> Bambu
+                    Studio may not be installed, the browser may have blocked the link, or another
+                    slicer (e.g., OrcaSlicer) may own{' '}
+                    <code className="rounded bg-card px-1 py-0.5 font-mono text-[10px] text-foreground">
+                      {studioLaunch.scheme}
+                    </code>
+                    .
+                  </li>
+                  <li>
+                    <strong className="text-foreground">Proxy auth (HTTP 401):</strong> Self-hosted
+                    deployments behind an auth proxy must bypass auth for{' '}
+                    <code className="rounded bg-card px-1 py-0.5 font-mono text-[10px] text-foreground">
+                      /api/public/files/*/*
+                    </code>{' '}
+                    in Pangolin (or{' '}
+                    <code className="rounded bg-card px-1 py-0.5 font-mono text-[10px] text-foreground">
+                      /api/public/files/*
+                    </code>{' '}
+                    for prefix-based proxies) so Bambu Studio can fetch the expiring signed link
+                    without browser cookies.
+                  </li>
+                  <li>
+                    <strong className="text-foreground">Fallback:</strong> Use{' '}
+                    <strong className="text-foreground">Download</strong> above and open the{' '}
+                    <code className="rounded bg-card px-1 py-0.5 font-mono text-[10px] text-foreground">
+                      .3mf
+                    </code>{' '}
+                    manually.
+                  </li>
+                </ul>
+              </details>
             </div>
           )}
           {error && (

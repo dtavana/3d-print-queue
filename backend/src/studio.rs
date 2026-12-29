@@ -26,7 +26,7 @@ pub fn sign_file_url(
 }
 
 fn encode_studio_target(target_url: &str, filename: Option<&str>) -> String {
-    let encoded = url::form_urlencoded::byte_serialize(target_url.as_bytes()).collect::<String>();
+    let encoded = encode_uri_component(target_url);
     if let Some(name) = filename {
         let leaf = name.trim().rsplit(['/', '\\']).next().unwrap_or("");
         if !leaf.is_empty() {
@@ -124,10 +124,24 @@ pub fn verify_signature(
 }
 
 fn encode_path_segment(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for byte in segment.bytes() {
-        let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.');
-        if safe {
+    percent_encode_with(segment, |b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
+    })
+}
+
+/// Strictly percent-encodes everything outside the RFC 3986 unreserved set.
+/// Bambu Studio runs `curl_easy_unescape` on handoff URLs (leaving `+` literal),
+/// so spaces must be `%20` and literal `+` must be `%2B`.
+fn encode_uri_component(input: &str) -> String {
+    percent_encode_with(input, |b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~')
+    })
+}
+
+fn percent_encode_with(input: &str, is_safe: impl Fn(u8) -> bool) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if is_safe(byte) {
             out.push(byte as char);
         } else {
             out.push('%');
@@ -209,6 +223,31 @@ mod tests {
         let no_name_uri = build_bambu_studio_mac_url(url, None);
         assert!(no_name_uri.starts_with("bambustudioopen://https%3A%2F%2Fprints.example.com"));
         assert!(!no_name_uri.contains("&name="));
+    }
+
+    #[test]
+    fn studio_urls_strictly_percent_encode_spaces_and_plus() {
+        let target = "https://prints.example.com/models/part v1+final~test.3mf?q=a b+c";
+
+        let win_uri = build_bambu_studio_url(target, Some("part v1+final.3mf"));
+        let win_encoded = win_uri
+            .strip_prefix("bambustudio://open?file=")
+            .unwrap()
+            .strip_suffix("&name=part%20v1%2Bfinal.3mf")
+            .unwrap();
+        assert!(win_encoded.contains("part%20v1%2Bfinal~test.3mf"));
+        assert!(win_encoded.contains("q%3Da%20b%2Bc"));
+        assert!(!win_encoded.contains('+'));
+
+        let mac_uri = build_bambu_studio_mac_url(target, Some("part v1+final.3mf"));
+        let mac_encoded = mac_uri
+            .strip_prefix("bambustudioopen://")
+            .unwrap()
+            .strip_suffix("&name=part%20v1%2Bfinal.3mf")
+            .unwrap();
+        assert!(mac_encoded.contains("part%20v1%2Bfinal~test.3mf"));
+        assert!(mac_encoded.contains("q%3Da%20b%2Bc"));
+        assert!(!mac_encoded.contains('+'));
     }
 
     #[test]
