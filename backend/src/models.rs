@@ -361,3 +361,14 @@ pub struct StudioLinkResponse {
     pub filename: Option<String>,
     pub expires_at: Option<i64>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadUrlResponse {
+    pub item_id: String,
+    pub file_name: String,
+    pub upload_url: String,
+    pub method: String,
+    pub accepted_methods: Vec<String>,
+    pub max_upload_bytes: usize,
+    pub expires_at: i64,
+}

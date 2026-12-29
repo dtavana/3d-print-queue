@@ -3,11 +3,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use futures_util::stream::{self, Stream};
 use serde::Deserialize;
@@ -26,15 +26,19 @@ use crate::db;
 use crate::error::AppError;
 use crate::models::{
     CreateItemRequest, CreatePrinterRequest, ReorderItemRequest, ServerEvent, StudioLinkResponse,
-    UpdateItemRequest, UpdatePlateRequest, UpdatePrinterRequest,
+    UpdateItemRequest, UpdatePlateRequest, UpdatePrinterRequest, UploadUrlResponse,
 };
 use crate::mqtt::{test_printer_connection, MqttManager};
 use crate::scraper;
 use crate::storage::BlobStore;
-use crate::studio::{build_bambu_studio_url, sign_file_url, verify_signature};
+use crate::studio::{
+    build_bambu_studio_url, sign_file_url, sign_upload_url, verify_signature,
+    verify_upload_signature,
+};
 use crate::threemf::parse_3mf_bytes;
 
-const MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
+const MULTIPART_OVERHEAD_BYTES: usize = 1024 * 1024;
+pub(crate) const SIGNED_UPLOAD_TTL_SECS: i64 = 900;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -49,6 +53,10 @@ pub fn build_router(state: AppState) -> Router {
     let index_file = state.config.frontend_dir.join("index.html");
     let spa_service =
         ServeDir::new(&state.config.frontend_dir).not_found_service(ServeFile::new(index_file));
+    let upload_body_limit = state
+        .config
+        .max_upload_bytes
+        .saturating_add(MULTIPART_OVERHEAD_BYTES);
 
     Router::new()
         .route("/api/health", get(health))
@@ -61,7 +69,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/items/reorder", post(reorder_item))
         .route(
             "/api/items/{id}/files",
-            post(upload_file).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+            post(upload_file).layer(DefaultBodyLimit::max(upload_body_limit)),
         )
         .route("/api/items/{id}/plates/{plate_id}", patch(update_plate))
         .route("/api/items/{id}/studio-link", post(create_studio_link))
@@ -75,6 +83,12 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/public/files/{file_id}/{filename}",
             get(public_signed_download),
+        )
+        .route(
+            "/api/public/uploads/{item_id}/{filename}",
+            put(public_signed_upload)
+                .post(public_signed_upload)
+                .layer(DefaultBodyLimit::max(upload_body_limit)),
         )
         .route("/api/files/{file_id}/download", get(download_file))
         .route("/api/thumbnails/{filename}", get(get_thumbnail))
@@ -257,11 +271,13 @@ async fn update_plate(
 pub(crate) fn validate_upload_filename(
     orig_name: &str,
 ) -> Result<(String, String, &'static str), AppError> {
-    let safe_orig = PathBuf::from(orig_name)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("upload.bin")
-        .to_string();
+    let leaf = orig_name.trim().rsplit(['/', '\\']).next().unwrap_or("");
+    if leaf.is_empty() || leaf == "." || leaf == ".." {
+        return Err(AppError::BadRequest(
+            "file_name must not be empty".to_string(),
+        ));
+    }
+    let safe_orig = leaf.to_string();
 
     let ext = PathBuf::from(&safe_orig)
         .extension()
@@ -291,6 +307,15 @@ pub(crate) async fn store_uploaded_bytes(
     bytes: Vec<u8>,
 ) -> Result<String, AppError> {
     let (safe_orig, ext, file_type) = validate_upload_filename(orig_name)?;
+    if bytes.is_empty() {
+        return Err(AppError::BadRequest("uploaded file is empty".to_string()));
+    }
+    if bytes.len() > state.config.max_upload_bytes {
+        return Err(AppError::PayloadTooLarge(format!(
+            "uploaded file exceeds maximum size of {} bytes",
+            state.config.max_upload_bytes
+        )));
+    }
 
     let file_id = Uuid::new_v4().to_string();
     let stored_name = format!("{file_id}.{ext}");
@@ -469,6 +494,265 @@ async fn create_studio_link(
 struct SignedQuery {
     exp: i64,
     sig: String,
+}
+
+fn is_valid_host_authority(host: &str) -> bool {
+    !host.is_empty()
+        && !host
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#' | '@'))
+}
+
+pub(crate) fn resolve_upload_base_url(state: &AppState, headers: &HeaderMap) -> String {
+    let forwarded_host = headers
+        .get("x-forwarded-host")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|h| is_valid_host_authority(h));
+    let host_header = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|h| is_valid_host_authority(h));
+
+    if let Some(host) = forwarded_host.or(host_header) {
+        let proto = headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(|p| p.trim().to_ascii_lowercase())
+            .filter(|p| p == "http" || p == "https")
+            .unwrap_or_else(|| "http".to_string());
+        return format!("{proto}://{host}");
+    }
+
+    state
+        .config
+        .public_base_url
+        .clone()
+        .unwrap_or_else(|| "http://127.0.0.1:8080".to_string())
+}
+
+pub(crate) fn mint_upload_url(
+    state: &AppState,
+    item_id: &str,
+    file_name: &str,
+    base_url: &str,
+) -> Result<UploadUrlResponse, AppError> {
+    let trimmed_item_id = item_id.trim();
+    if trimmed_item_id.is_empty() {
+        return Err(AppError::BadRequest("item_id is required".to_string()));
+    }
+    let (safe_orig, _ext, _file_type) = validate_upload_filename(file_name)?;
+    let (upload_url, expires_at) = sign_upload_url(
+        base_url,
+        trimmed_item_id,
+        &safe_orig,
+        &state.config.signing_secret,
+        SIGNED_UPLOAD_TTL_SECS,
+    );
+    Ok(UploadUrlResponse {
+        item_id: trimmed_item_id.to_string(),
+        file_name: safe_orig,
+        upload_url,
+        method: "PUT".to_string(),
+        accepted_methods: vec!["PUT".to_string(), "POST".to_string()],
+        max_upload_bytes: state.config.max_upload_bytes,
+        expires_at,
+    })
+}
+
+pub(crate) async fn create_file_upload_url_for_item(
+    state: &AppState,
+    item_id: &str,
+    file_name: &str,
+    base_url: &str,
+) -> Result<UploadUrlResponse, AppError> {
+    let trimmed_item_id = item_id.trim();
+    if trimmed_item_id.is_empty() {
+        return Err(AppError::BadRequest("item_id is required".to_string()));
+    }
+    let (safe_orig, _ext, _file_type) = validate_upload_filename(file_name)?;
+    let exists = db::get_item(&state.pool, trimmed_item_id, &[], None).await?;
+    if exists.is_none() {
+        return Err(AppError::NotFound(format!(
+            "item {trimmed_item_id} not found"
+        )));
+    }
+    mint_upload_url(state, trimmed_item_id, &safe_orig, base_url)
+}
+
+fn is_body_limit_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("length limit exceeded") || lower.contains("body limit")
+}
+
+async fn read_body_with_limit(body: Body, max_bytes: usize) -> Result<Vec<u8>, AppError> {
+    let mut stream = body.into_data_stream();
+    let mut buf = Vec::new();
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| {
+            let msg = e.to_string();
+            if is_body_limit_error(&msg) {
+                AppError::PayloadTooLarge(format!(
+                    "uploaded file exceeds maximum size of {max_bytes} bytes"
+                ))
+            } else {
+                AppError::BadRequest(format!("failed reading request body: {msg}"))
+            }
+        })?;
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(AppError::PayloadTooLarge(format!(
+                "uploaded file exceeds maximum size of {max_bytes} bytes"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+pub(crate) async fn extract_signed_upload_bytes(
+    state: &AppState,
+    request: Request,
+    safe_orig: &str,
+    expected_file_type: &str,
+) -> Result<Vec<u8>, AppError> {
+    let max_bytes = state.config.max_upload_bytes;
+    let is_multipart = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| {
+            ct.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("multipart/form-data")
+        })
+        .unwrap_or(false);
+
+    let header_limit = if is_multipart {
+        max_bytes.saturating_add(MULTIPART_OVERHEAD_BYTES)
+    } else {
+        max_bytes
+    };
+    if let Some(content_length) = request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<usize>().ok())
+    {
+        if content_length > header_limit {
+            return Err(AppError::PayloadTooLarge(format!(
+                "uploaded file exceeds maximum size of {max_bytes} bytes"
+            )));
+        }
+    }
+
+    if is_multipart {
+        let mut multipart = Multipart::from_request(request, state)
+            .await
+            .map_err(|e| AppError::BadRequest(format!("invalid multipart upload: {e}")))?;
+
+        let mut extracted: Option<Vec<u8>> = None;
+        while let Some(mut field) = multipart.next_field().await.map_err(|e| {
+            let msg = e.to_string();
+            if is_body_limit_error(&msg) {
+                AppError::PayloadTooLarge(format!(
+                    "uploaded file exceeds maximum size of {max_bytes} bytes"
+                ))
+            } else {
+                AppError::BadRequest(format!("invalid multipart upload: {msg}"))
+            }
+        })? {
+            if field.file_name().is_none() && field.name() != Some("file") {
+                continue;
+            }
+            if let Some(fname) = field.file_name() {
+                let leaf = fname.trim().rsplit(['/', '\\']).next().unwrap_or("");
+                if PathBuf::from(leaf).extension().is_some() {
+                    let (_, _, field_file_type) = validate_upload_filename(leaf)?;
+                    if field_file_type != expected_file_type {
+                        return Err(AppError::BadRequest(format!(
+                            "uploaded file extension does not match signed upload filename '{safe_orig}'"
+                        )));
+                    }
+                }
+            }
+            let mut buf = Vec::new();
+            while let Some(chunk) = field.chunk().await.map_err(|e| {
+                let msg = e.to_string();
+                if is_body_limit_error(&msg) {
+                    AppError::PayloadTooLarge(format!(
+                        "uploaded file exceeds maximum size of {max_bytes} bytes"
+                    ))
+                } else {
+                    AppError::BadRequest(format!("failed reading file bytes: {msg}"))
+                }
+            })? {
+                if buf.len().saturating_add(chunk.len()) > max_bytes {
+                    return Err(AppError::PayloadTooLarge(format!(
+                        "uploaded file exceeds maximum size of {max_bytes} bytes"
+                    )));
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            extracted = Some(buf);
+            break;
+        }
+
+        let bytes = extracted
+            .ok_or_else(|| AppError::BadRequest("no file found in multipart body".to_string()))?;
+        if bytes.is_empty() {
+            return Err(AppError::BadRequest("uploaded file is empty".to_string()));
+        }
+        Ok(bytes)
+    } else {
+        let bytes = read_body_with_limit(request.into_body(), max_bytes).await?;
+        if bytes.is_empty() {
+            return Err(AppError::BadRequest("uploaded file is empty".to_string()));
+        }
+        Ok(bytes)
+    }
+}
+
+async fn public_signed_upload(
+    State(state): State<AppState>,
+    Path((item_id, filename)): Path<(String, String)>,
+    Query(query): Query<SignedQuery>,
+    request: Request,
+) -> Result<impl IntoResponse, AppError> {
+    if !verify_upload_signature(
+        &item_id,
+        &filename,
+        query.exp,
+        &query.sig,
+        &state.config.signing_secret,
+    ) {
+        return Err(AppError::Forbidden(
+            "invalid or expired upload signature".to_string(),
+        ));
+    }
+
+    let (safe_orig, _ext, expected_file_type) = validate_upload_filename(&filename)?;
+    let bytes =
+        extract_signed_upload_bytes(&state, request, &safe_orig, expected_file_type).await?;
+
+    let exists = db::get_item(&state.pool, &item_id, &[], None).await?;
+    if exists.is_none() {
+        return Err(AppError::NotFound(format!("item {item_id} not found")));
+    }
+
+    store_uploaded_bytes(&state, &item_id, &safe_orig, bytes).await?;
+
+    let (trays, ext) = state.mqtt.get_primary_ams().await;
+    let item = db::get_item(&state.pool, &item_id, &trays, ext.as_ref())
+        .await?
+        .ok_or_else(|| AppError::NotFound("item not found".to_string()))?;
+
+    let _ = state.events_tx.send(ServerEvent::QueueUpdated {
+        reason: "signed_file_uploaded".to_string(),
+    });
+    Ok((StatusCode::OK, Json(item)))
 }
 
 async fn public_signed_download(

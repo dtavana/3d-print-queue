@@ -2,6 +2,8 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
+
 #[derive(Debug, Clone)]
 pub struct S3Config {
     pub endpoint: Option<String>,
@@ -23,6 +25,7 @@ pub struct AppConfig {
     pub s3: Option<S3Config>,
     pub signing_secret: Vec<u8>,
     pub mcp_api_token: Option<String>,
+    pub max_upload_bytes: usize,
 }
 
 impl AppConfig {
@@ -53,6 +56,11 @@ impl AppConfig {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let max_upload_bytes = env::var("MAX_UPLOAD_BYTES")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(DEFAULT_MAX_UPLOAD_BYTES);
 
         Ok(Self {
             port,
@@ -63,6 +71,7 @@ impl AppConfig {
             s3,
             signing_secret,
             mcp_api_token,
+            max_upload_bytes,
         })
     }
 }
