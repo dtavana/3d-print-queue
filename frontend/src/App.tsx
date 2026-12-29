@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BookOpen, Box, LayoutGrid, List, Plus, Search, Sparkles } from 'lucide-react'
 import { api, useLiveEvents } from './lib/api'
 import { filterItems, parseShareParams, STAGES } from './lib/ams'
+import { amsStateSignature, applyPendingMoves, type PendingMove } from './lib/queueSync'
 import { useTheme } from './lib/theme'
 import type { ItemStage, PrintItem, Printer, PrinterLiveState } from './lib/types'
 import { PrinterStatusBar } from './components/PrinterStatusBar'
@@ -40,10 +41,19 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [docsOpen, setDocsOpen] = useState(false)
 
+  const liveStatesRef = useRef<Record<string, PrinterLiveState>>({})
+  const refreshSeqRef = useRef(0)
+  const latestAppliedRefreshSeqRef = useRef(0)
+  const pendingMovesRef = useRef<Map<string, PendingMove>>(new Map())
+  const moveSeqRef = useRef(0)
+
   const refreshItems = useCallback(async () => {
+    const seq = ++refreshSeqRef.current
     try {
       const data = await api.listItems()
-      setItems(data)
+      if (seq < latestAppliedRefreshSeqRef.current) return
+      latestAppliedRefreshSeqRef.current = seq
+      setItems(applyPendingMoves(data, pendingMovesRef.current))
       setLoadError(null)
     } catch (e) {
       setLoadError(e instanceof Error ? e.message : 'Failed to load queue')
@@ -56,13 +66,12 @@ export default function App() {
     try {
       const data = await api.listPrinters()
       setPrinters(data)
-      setLiveStates((prev) => {
-        const next = { ...prev }
-        for (const p of data) {
-          if (p.live) next[p.id] = p.live
-        }
-        return next
-      })
+      const next = { ...liveStatesRef.current }
+      for (const p of data) {
+        if (p.live) next[p.id] = p.live
+      }
+      liveStatesRef.current = next
+      setLiveStates(next)
     } catch {
       // ignore background printer load failure
     }
@@ -103,12 +112,17 @@ export default function App() {
     onSnapshot: (list) => {
       const map: Record<string, PrinterLiveState> = {}
       for (const st of list) map[st.printer_id] = st
+      liveStatesRef.current = map
       setLiveStates(map)
     },
     onPrinterState: (state) => {
+      const prevSig = amsStateSignature(liveStatesRef.current[state.printer_id])
+      const nextSig = amsStateSignature(state)
+      liveStatesRef.current = { ...liveStatesRef.current, [state.printer_id]: state }
       setLiveStates((prev) => ({ ...prev, [state.printer_id]: state }))
-      // Re-fetch items so server-computed AMS match badges update immediately
-      void refreshItems()
+      if (prevSig !== nextSig) {
+        void refreshItems()
+      }
     },
     onQueueUpdated: () => {
       void refreshItems()
@@ -140,12 +154,20 @@ export default function App() {
   )
 
   const handleMoveItem = async (itemId: string, newStage: ItemStage, newPosition: number) => {
+    const seq = ++moveSeqRef.current
+    pendingMovesRef.current.set(itemId, { stage: newStage, position: newPosition, seq })
     setItems((prev) =>
       prev.map((i) => (i.id === itemId ? { ...i, stage: newStage, position: newPosition } : i)),
     )
     try {
       await api.reorderItem(itemId, newStage, newPosition)
+      if (pendingMovesRef.current.get(itemId)?.seq === seq) {
+        pendingMovesRef.current.delete(itemId)
+      }
     } catch {
+      if (pendingMovesRef.current.get(itemId)?.seq === seq) {
+        pendingMovesRef.current.delete(itemId)
+      }
       void refreshItems()
     }
   }
