@@ -1033,6 +1033,7 @@ mod tests {
                 signing_secret: b"test-signing-secret".to_vec(),
                 mcp_api_token: Some("mcp-secret-123".to_string()),
                 max_upload_bytes,
+                demo_mode: false,
             },
             pool,
             storage,

@@ -26,6 +26,7 @@ pub struct AppConfig {
     pub signing_secret: Vec<u8>,
     pub mcp_api_token: Option<String>,
     pub max_upload_bytes: usize,
+    pub demo_mode: bool,
 }
 
 impl AppConfig {
@@ -61,6 +62,7 @@ impl AppConfig {
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|&n| n > 0)
             .unwrap_or(DEFAULT_MAX_UPLOAD_BYTES);
+        let demo_mode = parse_bool_env("DEMO_MODE", false);
 
         Ok(Self {
             port,
@@ -72,6 +74,7 @@ impl AppConfig {
             signing_secret,
             mcp_api_token,
             max_upload_bytes,
+            demo_mode,
         })
     }
 }
