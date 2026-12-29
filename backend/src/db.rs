@@ -1,9 +1,14 @@
+use std::collections::HashMap;
+
 use chrono::Utc;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::matching::{delta_e_76, evaluate_item_match, normalize_material};
+use crate::matching::{
+    delta_e_76, evaluate_item_match, match_job_to_item, normalize_material, JobMatchCandidate,
+    JobMatchSource,
+};
 
 const FILAMENT_COLOR_MATCH_DELTA_E: f64 = 18.0;
 use crate::models::{
@@ -847,47 +852,159 @@ pub async fn get_latest_3mf_for_item(
     Ok(row.map(|r| (r.get("id"), r.get("original_filename"))))
 }
 
+struct MatchedJobItem {
+    id: String,
+    stage: String,
+    quantity_target: i64,
+    quantity_printed: i64,
+    source: JobMatchSource,
+}
+
+async fn find_matching_item_for_job(
+    pool: &PgPool,
+    printer_id: &str,
+    subtask_name: Option<&str>,
+    gcode_file: Option<&str>,
+) -> sqlx::Result<Option<MatchedJobItem>> {
+    let rows = sqlx::query(
+        "SELECT id, title, stage, printer_id, quantity_target, quantity_printed
+         FROM print_items
+         WHERE stage IN ('printing', 'ready')
+         ORDER BY CASE stage WHEN 'printing' THEN 0 ELSE 1 END, updated_at DESC",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    if rows.is_empty() {
+        return Ok(None);
+    }
+
+    let item_ids: Vec<String> = rows.iter().map(|r| r.get("id")).collect();
+
+    let file_rows = sqlx::query(
+        "SELECT item_id, original_filename
+         FROM item_files
+         WHERE item_id = ANY($1) AND file_type != 'image'
+         ORDER BY created_at DESC",
+    )
+    .bind(&item_ids)
+    .fetch_all(pool)
+    .await?;
+
+    let mut files_by_item: HashMap<String, Vec<String>> = HashMap::new();
+    for r in file_rows {
+        let item_id: String = r.get("item_id");
+        let filename: String = r.get("original_filename");
+        files_by_item.entry(item_id).or_default().push(filename);
+    }
+
+    let plate_rows = sqlx::query(
+        "SELECT item_id, name
+         FROM item_plates
+         WHERE item_id = ANY($1)
+         ORDER BY plate_index ASC",
+    )
+    .bind(&item_ids)
+    .fetch_all(pool)
+    .await?;
+
+    let mut plates_by_item: HashMap<String, Vec<String>> = HashMap::new();
+    for r in plate_rows {
+        let item_id: String = r.get("item_id");
+        let name: String = r.get("name");
+        plates_by_item.entry(item_id).or_default().push(name);
+    }
+
+    let candidates: Vec<JobMatchCandidate> = rows
+        .iter()
+        .map(|r| {
+            let id: String = r.get("id");
+            JobMatchCandidate {
+                title: r.get("title"),
+                stage: r.get("stage"),
+                printer_id: r.get("printer_id"),
+                filenames: files_by_item.remove(&id).unwrap_or_default(),
+                plate_names: plates_by_item.remove(&id).unwrap_or_default(),
+                id,
+            }
+        })
+        .collect();
+
+    let Some(result) = match_job_to_item(&candidates, printer_id, subtask_name, gcode_file) else {
+        return Ok(None);
+    };
+
+    let matched_row = rows
+        .into_iter()
+        .find(|r| r.get::<String, _>("id") == result.item_id)
+        .expect("matched item_id came from rows");
+
+    Ok(Some(MatchedJobItem {
+        id: matched_row.get("id"),
+        stage: matched_row.get("stage"),
+        quantity_target: matched_row.get("quantity_target"),
+        quantity_printed: matched_row.get("quantity_printed"),
+        source: result.source,
+    }))
+}
+
+pub async fn record_print_start(
+    pool: &PgPool,
+    printer_id: &str,
+    subtask_name: Option<&str>,
+    gcode_file: Option<&str>,
+) -> sqlx::Result<bool> {
+    let Some(matched) =
+        find_matching_item_for_job(pool, printer_id, subtask_name, gcode_file).await?
+    else {
+        return Ok(false);
+    };
+
+    if matched.stage != "ready" {
+        return Ok(false);
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let res = sqlx::query(
+        "UPDATE print_items
+         SET stage = 'printing', updated_at = $1
+         WHERE id = $2 AND stage = 'ready'",
+    )
+    .bind(&now)
+    .bind(&matched.id)
+    .execute(pool)
+    .await?;
+
+    let updated = res.rows_affected() > 0;
+    if updated {
+        tracing::info!(
+            printer_id = %printer_id,
+            item_id = %matched.id,
+            match_source = ?matched.source,
+            "Auto-moved ready print item to printing"
+        );
+    }
+    Ok(updated)
+}
+
 pub async fn record_print_completion(
     pool: &PgPool,
     printer_id: &str,
     subtask_name: Option<&str>,
     gcode_file: Option<&str>,
 ) -> sqlx::Result<bool> {
-    let needle = subtask_name
-        .or(gcode_file)
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    if needle.is_empty() {
-        return Ok(false);
-    }
-
-    let rows = sqlx::query(
-        "SELECT id, title, stage, quantity_target, quantity_printed
-         FROM print_items WHERE stage IN ('printing', 'ready')
-         ORDER BY CASE stage WHEN 'printing' THEN 0 ELSE 1 END, updated_at DESC",
-    )
-    .fetch_all(pool)
-    .await?;
-
-    let matched = rows.into_iter().find(|r| {
-        let title: String = r.get("title");
-        let t = title.to_ascii_lowercase();
-        !t.is_empty() && (needle.contains(&t) || t.contains(&needle))
-    });
-
-    let Some(row) = matched else {
+    let Some(matched) =
+        find_matching_item_for_job(pool, printer_id, subtask_name, gcode_file).await?
+    else {
         return Ok(false);
     };
 
-    let item_id: String = row.get("id");
-    let qty_target: i64 = row.get("quantity_target");
-    let qty_printed: i64 = row.get::<i64, _>("quantity_printed") + 1;
-    let current_stage: String = row.get("stage");
+    let qty_printed = matched.quantity_printed + 1;
     let now = Utc::now().to_rfc3339();
-    let new_stage = if qty_printed >= qty_target {
+    let new_stage = if qty_printed >= matched.quantity_target {
         "done".to_string()
     } else {
-        current_stage
+        matched.stage
     };
     let completed_at = if new_stage == "done" {
         Some(now.clone())
@@ -904,7 +1021,7 @@ pub async fn record_print_completion(
     .bind(&new_stage)
     .bind(&now)
     .bind(completed_at)
-    .bind(&item_id)
+    .bind(&matched.id)
     .execute(pool)
     .await?;
 
@@ -913,13 +1030,21 @@ pub async fn record_print_completion(
          VALUES ($1, $2, NULL, $3, $4, $5, $6, 'completed')",
     )
     .bind(Uuid::new_v4().to_string())
-    .bind(&item_id)
+    .bind(&matched.id)
     .bind(printer_id)
     .bind(gcode_file.or(subtask_name))
     .bind(&now)
     .bind(&now)
     .execute(pool)
     .await?;
+
+    tracing::info!(
+        printer_id = %printer_id,
+        item_id = %matched.id,
+        match_source = ?matched.source,
+        new_stage = %new_stage,
+        "Recorded print completion"
+    );
 
     Ok(true)
 }
@@ -1116,5 +1241,366 @@ mod tests {
 
         let _ = delete_item(&pool, &id).await;
         let _ = delete_printer(&pool, &printer.id).await;
+    }
+
+    #[tokio::test]
+    async fn start_and_finish_match_by_filename_plate_and_affinity() {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            eprintln!("Skipping Postgres integration test (TEST_DATABASE_URL not set)");
+            return;
+        };
+        let pool = init_pool(&url).await.unwrap();
+
+        let p1 = create_printer(
+            &pool,
+            CreatePrinterRequest {
+                name: "Primary P2S".to_string(),
+                model: Some("P2S".to_string()),
+                serial: "01P00A000000001".to_string(),
+                lan_ip: "192.168.1.50".to_string(),
+                access_code: "12345678".to_string(),
+                enabled: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+
+        let p2 = create_printer(
+            &pool,
+            CreatePrinterRequest {
+                name: "Secondary P2S".to_string(),
+                model: Some("P2S".to_string()),
+                serial: "01P00A000000002".to_string(),
+                lan_ip: "192.168.1.51".to_string(),
+                access_code: "12345678".to_string(),
+                enabled: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+
+        // 1. Filename match lifecycle: ready -> printing (start) -> done (finish)
+        let coupon_id = create_item(
+            &pool,
+            CreateItemRequest {
+                title: "Tolerance Gauge".to_string(),
+                notes: String::new(),
+                stage: Some("ready".to_string()),
+                priority: None,
+                source_url: None,
+                source_site: None,
+                thumbnail_url: None,
+                quantity_target: Some(1),
+                printer_id: Some(p1.id.clone()),
+                tags: vec![],
+                estimated_print_seconds: None,
+                filaments: vec![],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        let coupon_3mf_id = Uuid::new_v4().to_string();
+        record_uploaded_file(
+            &pool,
+            &coupon_3mf_id,
+            &coupon_id,
+            "fit_test_coupon_v5_fast_P2S_PLA.3mf",
+            "stored-coupon.3mf",
+            "3mf",
+            1024,
+            None,
+        )
+        .await
+        .unwrap();
+
+        // Image attachments must not match by filename
+        let image_only_id = create_item(
+            &pool,
+            CreateItemRequest {
+                title: "Photo Only Card".to_string(),
+                notes: String::new(),
+                stage: Some("ready".to_string()),
+                priority: None,
+                source_url: None,
+                source_site: None,
+                thumbnail_url: None,
+                quantity_target: Some(1),
+                printer_id: Some(p1.id.clone()),
+                tags: vec![],
+                estimated_print_seconds: None,
+                filaments: vec![],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        record_uploaded_file(
+            &pool,
+            &Uuid::new_v4().to_string(),
+            &image_only_id,
+            "camera_snapshot_preview.png",
+            "stored-img.png",
+            "image",
+            512,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            !record_print_start(&pool, &p1.id, Some("camera_snapshot_preview"), None)
+                .await
+                .unwrap()
+        );
+
+        // Start by .3mf filename moves ready -> printing and does not insert print_history
+        assert!(record_print_start(
+            &pool,
+            &p1.id,
+            Some("fit_test_coupon_v5_fast_P2S_PLA"),
+            Some("/data/Metadata/plate_1.gcode"),
+        )
+        .await
+        .unwrap());
+
+        let started_coupon = get_item(&pool, &coupon_id, &[], None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(started_coupon.stage, "printing");
+        assert!(started_coupon.completed_at.is_none());
+
+        let history_before_finish: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM print_history WHERE item_id = $1")
+                .bind(&coupon_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(history_before_finish, 0);
+
+        // Idempotent start: already printing returns Ok(false)
+        assert!(
+            !record_print_start(&pool, &p1.id, Some("fit_test_coupon_v5_fast_P2S_PLA"), None,)
+                .await
+                .unwrap()
+        );
+
+        // Completion transitions printing -> done, sets completed_at, inserts print_history
+        assert!(record_print_completion(
+            &pool,
+            &p1.id,
+            Some("fit_test_coupon_v5_fast_P2S_PLA"),
+            Some("/data/Metadata/plate_1.gcode"),
+        )
+        .await
+        .unwrap());
+
+        let finished_coupon = get_item(&pool, &coupon_id, &[], None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(finished_coupon.stage, "done");
+        assert_eq!(finished_coupon.quantity_printed, 1);
+        assert!(finished_coupon.completed_at.is_some());
+
+        let history_after_finish: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM print_history WHERE item_id = $1 AND outcome = 'completed'",
+        )
+        .bind(&coupon_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(history_after_finish, 1);
+
+        // 2. Custom item_plates.name matches while generic "Plate 1" does not
+        let plate_item_id = create_item(
+            &pool,
+            CreateItemRequest {
+                title: "Modular Box".to_string(),
+                notes: String::new(),
+                stage: Some("ready".to_string()),
+                priority: None,
+                source_url: None,
+                source_site: None,
+                thumbnail_url: None,
+                quantity_target: Some(1),
+                printer_id: None,
+                tags: vec![],
+                estimated_print_seconds: None,
+                filaments: vec![],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        let plate_file_id = Uuid::new_v4().to_string();
+        record_uploaded_file(
+            &pool,
+            &plate_file_id,
+            &plate_item_id,
+            "modular_box_bundle.3mf",
+            "stored-box.3mf",
+            "3mf",
+            2048,
+            None,
+        )
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO item_plates (id, item_id, file_id, plate_index, name, quantity_target, quantity_printed, status)
+             VALUES ($1, $2, $3, 1, 'Plate 1', 1, 0, 'pending'),
+                    ($4, $2, $3, 2, 'Electronics Cover', 1, 0, 'pending')",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(&plate_item_id)
+        .bind(&plate_file_id)
+        .bind(Uuid::new_v4().to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert!(!record_print_start(&pool, &p1.id, Some("Plate 1"), None)
+            .await
+            .unwrap());
+        assert!(
+            record_print_start(&pool, &p1.id, Some("Electronics Cover"), None)
+                .await
+                .unwrap()
+        );
+        let plate_started = get_item(&pool, &plate_item_id, &[], None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(plate_started.stage, "printing");
+
+        // 3. Printer affinity & printing > ready preference
+        let unassigned_ready_id = create_item(
+            &pool,
+            CreateItemRequest {
+                title: "Affinity Bracket".to_string(),
+                notes: String::new(),
+                stage: Some("ready".to_string()),
+                priority: None,
+                source_url: None,
+                source_site: None,
+                thumbnail_url: None,
+                quantity_target: Some(1),
+                printer_id: None,
+                tags: vec![],
+                estimated_print_seconds: None,
+                filaments: vec![],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let p1_ready_id = create_item(
+            &pool,
+            CreateItemRequest {
+                title: "Affinity Bracket".to_string(),
+                notes: String::new(),
+                stage: Some("ready".to_string()),
+                priority: None,
+                source_url: None,
+                source_site: None,
+                thumbnail_url: None,
+                quantity_target: Some(1),
+                printer_id: Some(p1.id.clone()),
+                tags: vec![],
+                estimated_print_seconds: None,
+                filaments: vec![],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let p2_printing_id = create_item(
+            &pool,
+            CreateItemRequest {
+                title: "Affinity Bracket".to_string(),
+                notes: String::new(),
+                stage: Some("printing".to_string()),
+                priority: None,
+                source_url: None,
+                source_site: None,
+                thumbnail_url: None,
+                quantity_target: Some(1),
+                printer_id: Some(p2.id.clone()),
+                tags: vec![],
+                estimated_print_seconds: None,
+                filaments: vec![],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        // Reporting printer p1 picks p1's ready item over unassigned ready and p2's printing
+        assert!(
+            record_print_start(&pool, &p1.id, Some("Affinity Bracket"), None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            get_item(&pool, &p1_ready_id, &[], None)
+                .await
+                .unwrap()
+                .unwrap()
+                .stage,
+            "printing"
+        );
+        assert_eq!(
+            get_item(&pool, &unassigned_ready_id, &[], None)
+                .await
+                .unwrap()
+                .unwrap()
+                .stage,
+            "ready"
+        );
+
+        // Now both p1_ready_id (printing) and unassigned_ready_id (ready) exist;
+        // a duplicate start for p1 matches p1's already-printing item and returns Ok(false).
+        assert!(
+            !record_print_start(&pool, &p1.id, Some("Affinity Bracket"), None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            get_item(&pool, &unassigned_ready_id, &[], None)
+                .await
+                .unwrap()
+                .unwrap()
+                .stage,
+            "ready"
+        );
+        assert_eq!(
+            get_item(&pool, &p2_printing_id, &[], None)
+                .await
+                .unwrap()
+                .unwrap()
+                .stage,
+            "printing"
+        );
+
+        for id in [
+            coupon_id,
+            image_only_id,
+            plate_item_id,
+            unassigned_ready_id,
+            p1_ready_id,
+            p2_printing_id,
+        ] {
+            let _ = sqlx::query("DELETE FROM print_history WHERE item_id = $1")
+                .bind(&id)
+                .execute(&pool)
+                .await;
+            let _ = delete_item(&pool, &id).await;
+        }
+        let _ = delete_printer(&pool, &p1.id).await;
+        let _ = delete_printer(&pool, &p2.id).await;
     }
 }
