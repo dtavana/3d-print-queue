@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { filterItems, formatAmsBadgeLabel, formatDuration, parseShareParams } from './ams'
+import {
+  filterItems,
+  formatAmsBadgeLabel,
+  formatAmsEnv,
+  formatDuration,
+  getAmsDrynessLabel,
+  isAmsHumidityWarning,
+  parseShareParams,
+} from './ams'
 import type { PrintItem } from './types'
 
 function makeItem(overrides: Partial<PrintItem>): PrintItem {
@@ -102,5 +110,77 @@ describe('ams helpers', () => {
     )
     expect(parsed?.url).toBe('https://makerworld.com/en/models/99')
     expect(parsed?.title).toBe('Cool Stand')
+  })
+
+  it('maps AMS humidity index to dryness labels', () => {
+    expect(getAmsDrynessLabel(5)).toBe('Dry')
+    expect(getAmsDrynessLabel(4)).toBe('Good')
+    expect(getAmsDrynessLabel(3)).toBe('Moderate')
+    expect(getAmsDrynessLabel(2)).toBe('Wet')
+    expect(getAmsDrynessLabel(1)).toBe('Wet')
+    expect(getAmsDrynessLabel(0)).toBeNull()
+    expect(getAmsDrynessLabel(6)).toBeNull()
+    expect(getAmsDrynessLabel(null)).toBeNull()
+    expect(getAmsDrynessLabel(undefined)).toBeNull()
+  })
+
+  it('formats AMS environment string across combinations', () => {
+    // Both index and raw present
+    expect(formatAmsEnv({ ams_humidity: 5, ams_humidity_raw: 12, ams_temp: null })).toBe(
+      'Dry (12%)',
+    )
+    expect(formatAmsEnv({ ams_humidity: 5, ams_humidity_raw: 12, ams_temp: 27.8 })).toBe(
+      'Dry (12%) · 27.8°C',
+    )
+    expect(formatAmsEnv({ ams_humidity: 2, ams_humidity_raw: 58, ams_temp: 28.4 })).toBe(
+      'Wet (58%) · 28.4°C',
+    )
+
+    // Only ams_humidity present (null or omitted raw)
+    expect(formatAmsEnv({ ams_humidity: 5, ams_humidity_raw: null, ams_temp: null })).toBe(
+      'Dry (5/5 dryness)',
+    )
+    expect(formatAmsEnv({ ams_humidity: 4, ams_temp: null })).toBe('Good (4/5 dryness)')
+    expect(formatAmsEnv({ ams_humidity: 3, ams_humidity_raw: undefined, ams_temp: null })).toBe(
+      'Moderate (3/5 dryness)',
+    )
+    expect(formatAmsEnv({ ams_humidity: 1, ams_humidity_raw: null, ams_temp: null })).toBe(
+      'Wet (1/5 dryness)',
+    )
+
+    // Only ams_humidity_raw present (including 0)
+    expect(formatAmsEnv({ ams_humidity: null, ams_humidity_raw: 12, ams_temp: null })).toBe('12%')
+    expect(formatAmsEnv({ ams_humidity: null, ams_humidity_raw: 0, ams_temp: null })).toBe('0%')
+    expect(formatAmsEnv({ ams_humidity: null, ams_humidity_raw: 55, ams_temp: 26.0 })).toBe(
+      '55% · 26.0°C',
+    )
+
+    // Out-of-range ams_humidity fallback
+    expect(formatAmsEnv({ ams_humidity: 0, ams_humidity_raw: 12, ams_temp: null })).toBe('12%')
+    expect(formatAmsEnv({ ams_humidity: 6, ams_humidity_raw: null, ams_temp: null })).toBe(
+      '6/5 dryness',
+    )
+
+    // Only temperature or all null
+    expect(formatAmsEnv({ ams_humidity: null, ams_humidity_raw: null, ams_temp: 27.5 })).toBe(
+      '27.5°C',
+    )
+    expect(formatAmsEnv({ ams_humidity: null, ams_humidity_raw: null, ams_temp: null })).toBeNull()
+    expect(formatAmsEnv({ ams_humidity: null, ams_temp: null })).toBeNull()
+  })
+
+  it('detects AMS humidity warning threshold boundaries', () => {
+    expect(isAmsHumidityWarning({ ams_humidity: 2, ams_humidity_raw: null })).toBe(true)
+    expect(isAmsHumidityWarning({ ams_humidity: 3, ams_humidity_raw: null })).toBe(false)
+    expect(isAmsHumidityWarning({ ams_humidity: 5, ams_humidity_raw: null })).toBe(false)
+
+    expect(isAmsHumidityWarning({ ams_humidity: null, ams_humidity_raw: 50 })).toBe(true)
+    expect(isAmsHumidityWarning({ ams_humidity: null, ams_humidity_raw: 49 })).toBe(false)
+    expect(isAmsHumidityWarning({ ams_humidity: null, ams_humidity_raw: 0 })).toBe(false)
+
+    expect(isAmsHumidityWarning({ ams_humidity: 5, ams_humidity_raw: 50 })).toBe(true)
+    expect(isAmsHumidityWarning({ ams_humidity: 2, ams_humidity_raw: 12 })).toBe(true)
+    expect(isAmsHumidityWarning({ ams_humidity: null, ams_humidity_raw: null })).toBe(false)
+    expect(isAmsHumidityWarning({ ams_humidity: null })).toBe(false)
   })
 })

@@ -13,7 +13,7 @@ import {
   WifiOff,
   Wrench,
 } from 'lucide-react'
-import { formatMinutes } from '@/lib/ams'
+import { formatAmsEnv, formatMinutes, isAmsHumidityWarning } from '@/lib/ams'
 import type { AmsTray, Printer, PrinterLiveState } from '@/lib/types'
 import { Button } from './ui/button'
 import { Badge } from './ui/badge'
@@ -61,17 +61,6 @@ function formatNozzleSpec(live: PrinterLiveState): string | null {
   return parts.length > 0 ? parts.join(' ') : null
 }
 
-function formatAmsEnv(live: PrinterLiveState): string | null {
-  const parts: string[] = []
-  if (live.ams_humidity !== null && live.ams_humidity !== undefined) {
-    parts.push(`Humidity ${live.ams_humidity}/5`)
-  }
-  if (live.ams_temp !== null && live.ams_temp !== undefined) {
-    parts.push(`${live.ams_temp.toFixed(1)}°C`)
-  }
-  return parts.length > 0 ? parts.join(' · ') : null
-}
-
 function isTrayActive(tray: AmsTray, activeTrayId: string | null | undefined): boolean {
   if (!activeTrayId) return false
   if (tray.is_external) return activeTrayId === String(tray.tray_id)
@@ -98,6 +87,7 @@ export function PrinterStatusBar({ printers, liveStates, onOpenSettings }: Print
   const hmsAlerts = live?.hms_alerts ?? []
   const nozzleSpec = live ? formatNozzleSpec(live) : null
   const amsEnv = live ? formatAmsEnv(live) : null
+  const amsWarning = live ? isAmsHumidityWarning(live) : false
 
   return (
     <div className="border-b border-border/80 bg-header/90">
@@ -324,10 +314,22 @@ export function PrinterStatusBar({ printers, liveStates, onOpenSettings }: Print
                           <DetailRow label="Nozzle" value={nozzleSpec ?? '—'} />
                           <div className="flex items-center justify-between gap-3 py-1">
                             <span className="inline-flex items-center gap-1 text-muted-foreground">
-                              <Droplets className="h-3 w-3 text-info-foreground" />
+                              <Droplets
+                                className={
+                                  amsWarning
+                                    ? 'h-3 w-3 text-warning-foreground'
+                                    : 'h-3 w-3 text-info-foreground'
+                                }
+                              />
                               AMS
                             </span>
-                            <span className="font-medium text-foreground tabular-nums text-right">
+                            <span
+                              className={
+                                amsWarning
+                                  ? 'font-medium text-warning-foreground tabular-nums text-right'
+                                  : 'font-medium text-foreground tabular-nums text-right'
+                              }
+                            >
                               {amsEnv ?? '—'}
                             </span>
                           </div>

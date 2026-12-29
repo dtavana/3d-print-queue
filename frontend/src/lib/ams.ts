@@ -1,4 +1,4 @@
-import type { AmsMatchSummary, ItemStage, PrintItem } from './types'
+import type { AmsMatchSummary, ItemStage, PrintItem, PrinterLiveState } from './types'
 
 export const STAGES: { id: ItemStage; label: string; accent: string }[] = [
   { id: 'idea', label: 'Ideas', accent: 'text-stage-idea' },
@@ -113,4 +113,61 @@ export function parseShareParams(
     title,
     notes: extractedUrl && text !== extractedUrl ? text.replace(extractedUrl, '').trim() : '',
   }
+}
+
+export function getAmsDrynessLabel(humidity: number | null | undefined): string | null {
+  switch (humidity) {
+    case 5:
+      return 'Dry'
+    case 4:
+      return 'Good'
+    case 3:
+      return 'Moderate'
+    case 2:
+    case 1:
+      return 'Wet'
+    default:
+      return null
+  }
+}
+
+export function isAmsHumidityWarning(
+  live: Pick<PrinterLiveState, 'ams_humidity' | 'ams_humidity_raw'>,
+): boolean {
+  const indexWarning =
+    live.ams_humidity !== null && live.ams_humidity !== undefined && live.ams_humidity <= 2
+  const rawWarning =
+    live.ams_humidity_raw !== null &&
+    live.ams_humidity_raw !== undefined &&
+    live.ams_humidity_raw >= 50
+  return indexWarning || rawWarning
+}
+
+export function formatAmsEnv(
+  live: Pick<PrinterLiveState, 'ams_humidity' | 'ams_humidity_raw' | 'ams_temp'>,
+): string | null {
+  const parts: string[] = []
+  const hasHumidity = live.ams_humidity !== null && live.ams_humidity !== undefined
+  const hasRaw = live.ams_humidity_raw !== null && live.ams_humidity_raw !== undefined
+  const label = getAmsDrynessLabel(live.ams_humidity)
+
+  if (hasHumidity && hasRaw) {
+    parts.push(
+      label !== null ? `${label} (${live.ams_humidity_raw}%)` : `${live.ams_humidity_raw}%`,
+    )
+  } else if (hasHumidity) {
+    parts.push(
+      label !== null
+        ? `${label} (${live.ams_humidity}/5 dryness)`
+        : `${live.ams_humidity}/5 dryness`,
+    )
+  } else if (hasRaw) {
+    parts.push(`${live.ams_humidity_raw}%`)
+  }
+
+  if (live.ams_temp !== null && live.ams_temp !== undefined) {
+    parts.push(`${live.ams_temp.toFixed(1)}°C`)
+  }
+
+  return parts.length > 0 ? parts.join(' · ') : null
 }

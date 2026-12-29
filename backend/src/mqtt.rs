@@ -440,6 +440,9 @@ pub fn merge_bambu_report(state: &mut PrinterLiveState, payload: &Value) {
                 if let Some(v) = first_unit.get("humidity").and_then(parse_opt_i32) {
                     state.ams_humidity = Some(v);
                 }
+                if let Some(v) = first_unit.get("humidity_raw").and_then(parse_opt_i32) {
+                    state.ams_humidity_raw = Some(v);
+                }
                 if let Some(v) = first_unit.get("temp").and_then(parse_opt_f64) {
                     state.ams_temp = Some(v);
                 }
@@ -586,6 +589,7 @@ mod tests {
                     "ams": [{
                         "id": "0",
                         "humidity": "4",
+                        "humidity_raw": "12",
                         "temp": "27.8",
                         "tray": [
                             { "id": "0", "tray_type": "PLA", "tray_color": "000000FF", "remain": 75, "tray_sub_brands": "PLA Basic" },
@@ -622,6 +626,7 @@ mod tests {
         assert_eq!(state.nozzle_type.as_deref(), Some("hardened_steel"));
         assert_eq!(state.wifi_signal.as_deref(), Some("-54dBm"));
         assert_eq!(state.ams_humidity, Some(4));
+        assert_eq!(state.ams_humidity_raw, Some(12));
         assert_eq!(state.ams_temp, Some(27.8));
         assert_eq!(state.active_tray_id.as_deref(), Some("0"));
         assert_eq!(state.hms_alerts, vec!["HMS_03000D00_00010003"]);
@@ -650,6 +655,7 @@ mod tests {
         assert_eq!(state.nozzle_type.as_deref(), Some("hardened_steel"));
         assert_eq!(state.wifi_signal.as_deref(), Some("-54dBm"));
         assert_eq!(state.ams_humidity, Some(4));
+        assert_eq!(state.ams_humidity_raw, Some(12));
         assert_eq!(state.ams_temp, Some(27.8));
         assert_eq!(state.active_tray_id.as_deref(), Some("0"));
         assert_eq!(state.hms_alerts, vec!["HMS_03000D00_00010003"]);
@@ -665,6 +671,7 @@ mod tests {
         merge_bambu_report(&mut state, &ams_delta);
         assert_eq!(state.cooling_fan_pct, Some(80));
         assert_eq!(state.ams_humidity, Some(5));
+        assert_eq!(state.ams_humidity_raw, Some(12));
         assert_eq!(state.ams_temp, Some(29.0));
         assert_eq!(state.active_tray_id, None);
         assert_eq!(state.ams_trays.len(), 2);
@@ -684,5 +691,38 @@ mod tests {
         let empty_tray = serde_json::json!({ "print": { "ams": { "tray_now": "" } } });
         merge_bambu_report(&mut state, &empty_tray);
         assert_eq!(state.active_tray_id, None);
+    }
+
+    #[test]
+    fn parses_and_preserves_ams_humidity_raw() {
+        let mut state = PrinterLiveState::offline("p1".to_string());
+        assert_eq!(state.ams_humidity_raw, None);
+
+        // String value including "0"
+        let zero_report = serde_json::json!({
+            "print": { "ams": { "ams": [{ "id": "0", "humidity_raw": "0" }] } }
+        });
+        merge_bambu_report(&mut state, &zero_report);
+        assert_eq!(state.ams_humidity_raw, Some(0));
+
+        // Integer value updates humidity_raw
+        let int_report = serde_json::json!({
+            "print": { "ams": { "ams": [{ "id": "0", "humidity_raw": 58 }] } }
+        });
+        merge_bambu_report(&mut state, &int_report);
+        assert_eq!(state.ams_humidity_raw, Some(58));
+
+        // Empty string, non-numeric string, or null preserves existing humidity_raw
+        for invalid in [
+            serde_json::json!(""),
+            serde_json::json!("n/a"),
+            serde_json::Value::Null,
+        ] {
+            let report = serde_json::json!({
+                "print": { "ams": { "ams": [{ "id": "0", "humidity_raw": invalid }] } }
+            });
+            merge_bambu_report(&mut state, &report);
+            assert_eq!(state.ams_humidity_raw, Some(58));
+        }
     }
 }

@@ -38,6 +38,7 @@ export interface PrinterLiveState {
   nozzle_type: string | null
   wifi_signal: string | null
   ams_humidity: number | null
+  ams_humidity_raw?: number | null
   ams_temp: number | null
   active_tray_id: string | null
   hms_alerts: string[]
