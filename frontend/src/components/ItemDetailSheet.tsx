@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import {
+  Archive,
+  ArchiveRestore,
   Box,
   CheckCircle2,
   Circle,
@@ -9,6 +11,7 @@ import {
   Layers,
   Minus,
   Plus,
+  RotateCcw,
   Trash2,
   Upload,
 } from 'lucide-react'
@@ -57,7 +60,16 @@ export function ItemDetailSheet({
 
   const amsLabel = formatAmsBadgeLabel(item.ams_match)
   const latestFile = item.files[0]
-  const canOpenStudio = item.files.some((f) => f.file_type === '3mf') || Boolean(item.source_url)
+  const isArchived = Boolean(item.archived_at)
+  const isPruned = Boolean(item.blobs_pruned_at)
+  const hasNonPruned3mf = item.files.some((f) => f.file_type === '3mf' && !f.pruned_at)
+  const canOpenStudio = hasNonPruned3mf || Boolean(item.source_url)
+  const showItemThumbnail = Boolean(
+    item.thumbnail_url &&
+    (!isPruned ||
+      item.thumbnail_url.startsWith('http://') ||
+      item.thumbnail_url.startsWith('https://')),
+  )
 
   const handleOpenStudio = async () => {
     setError(null)
@@ -142,12 +154,44 @@ export function ItemDetailSheet({
     }
   }
 
+  const handleArchive = async () => {
+    setError(null)
+    try {
+      const updated = await api.archiveItem(item.id)
+      onUpdated(updated)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to archive item')
+    }
+  }
+
+  const handleUnarchive = async () => {
+    setError(null)
+    try {
+      const updated = await api.unarchiveItem(item.id)
+      onUpdated(updated)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to unarchive item')
+    }
+  }
+
+  const handleReprint = async () => {
+    setError(null)
+    try {
+      const updated = await api.reprintItem(item.id)
+      onUpdated(updated)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to reprint item')
+    }
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <SheetContent>
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
           <div className="pr-8 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
+              {isArchived && <Badge variant="outline">Archived</Badge>}
+              {isPruned && <Badge variant="warning">Files pruned</Badge>}
               {amsLabel && (
                 <Badge
                   variant={
@@ -172,7 +216,7 @@ export function ItemDetailSheet({
             </DialogTitle>
           </div>
 
-          {item.thumbnail_url && (
+          {showItemThumbnail && item.thumbnail_url && (
             <div className="overflow-hidden rounded-xl border border-border bg-muted">
               <img
                 src={item.thumbnail_url}
@@ -192,7 +236,7 @@ export function ItemDetailSheet({
               <Box className="h-4 w-4" />
               Open in Bambu Studio
             </Button>
-            {latestFile && (
+            {latestFile && !latestFile.pruned_at && (
               <Button variant="secondary" asChild>
                 <a href={latestFile.download_url}>
                   <Download className="h-4 w-4" />
@@ -207,6 +251,24 @@ export function ItemDetailSheet({
                   Source
                 </a>
               </Button>
+            )}
+            {item.stage === 'done' && !isArchived && (
+              <Button variant="outline" onClick={() => void handleArchive()}>
+                <Archive className="h-4 w-4" />
+                Archive
+              </Button>
+            )}
+            {isArchived && (
+              <>
+                <Button variant="secondary" onClick={() => void handleUnarchive()}>
+                  <ArchiveRestore className="h-4 w-4" />
+                  Unarchive
+                </Button>
+                <Button variant="outline" onClick={() => void handleReprint()}>
+                  <RotateCcw className="h-4 w-4" />
+                  Reprint
+                </Button>
+              </>
             )}
           </div>
 
@@ -431,13 +493,16 @@ export function ItemDetailSheet({
                         <Circle className="h-5 w-5" />
                       )}
                     </button>
-                    {plate.thumbnail_url && (
-                      <img
-                        src={plate.thumbnail_url}
-                        alt={plate.name}
-                        className="h-11 w-11 rounded-md border border-border bg-card object-contain shrink-0"
-                      />
-                    )}
+                    {plate.thumbnail_url &&
+                      (!isPruned ||
+                        plate.thumbnail_url.startsWith('http://') ||
+                        plate.thumbnail_url.startsWith('https://')) && (
+                        <img
+                          src={plate.thumbnail_url}
+                          alt={plate.name}
+                          className="h-11 w-11 rounded-md border border-border bg-card object-contain shrink-0"
+                        />
+                      )}
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium text-foreground">{plate.name}</p>
                       <p className="text-xs text-muted-foreground">
@@ -490,9 +555,16 @@ export function ItemDetailSheet({
                         {f.file_type === '3mf' ? (f.is_sliced ? ' · Sliced' : ' · Un-sliced') : ''}
                       </p>
                     </div>
-                    <a href={f.download_url} className="text-primary-text hover:underline shrink-0">
-                      Download
-                    </a>
+                    {f.pruned_at ? (
+                      <span className="text-muted-foreground shrink-0">Pruned</span>
+                    ) : (
+                      <a
+                        href={f.download_url}
+                        className="text-primary-text hover:underline shrink-0"
+                      >
+                        Download
+                      </a>
+                    )}
                   </div>
                 ))}
               </div>

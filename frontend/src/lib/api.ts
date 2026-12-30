@@ -33,8 +33,25 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  listItems: () => apiFetch<PrintItem[]>('/api/items'),
+  listItems: (params?: {
+    archived?: 'exclude' | 'only' | 'include'
+    q?: string
+    limit?: number
+    offset?: number
+  }) => {
+    const sp = new URLSearchParams()
+    if (params?.archived) sp.set('archived', params.archived)
+    if (params?.q !== undefined && params.q.trim() !== '') sp.set('q', params.q.trim())
+    if (params?.limit !== undefined) sp.set('limit', String(params.limit))
+    if (params?.offset !== undefined) sp.set('offset', String(params.offset))
+    const qs = sp.toString()
+    return apiFetch<PrintItem[]>(qs ? `/api/items?${qs}` : '/api/items')
+  },
   getItem: (id: string) => apiFetch<PrintItem>(`/api/items/${id}`),
+  archiveItem: (id: string) => apiFetch<PrintItem>(`/api/items/${id}/archive`, { method: 'POST' }),
+  unarchiveItem: (id: string) =>
+    apiFetch<PrintItem>(`/api/items/${id}/unarchive`, { method: 'POST' }),
+  reprintItem: (id: string) => apiFetch<PrintItem>(`/api/items/${id}/reprint`, { method: 'POST' }),
   createItem: (input: CreateItemInput) =>
     apiFetch<PrintItem>('/api/items', { method: 'POST', body: JSON.stringify(input) }),
   updateItem: (id: string, patch: Record<string, unknown>) =>

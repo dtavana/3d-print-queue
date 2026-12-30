@@ -3,6 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 100 * 1024 * 1024;
+pub const DEFAULT_ARCHIVE_AFTER_DAYS: u32 = 30;
+pub const DEFAULT_RETENTION_SWEEP_INTERVAL_SECS: u64 = 3600;
+pub const MIN_RETENTION_SWEEP_INTERVAL_SECS: u64 = 60;
 
 #[derive(Debug, Clone)]
 pub struct S3Config {
@@ -27,6 +30,9 @@ pub struct AppConfig {
     pub mcp_api_token: Option<String>,
     pub max_upload_bytes: usize,
     pub demo_mode: bool,
+    pub archive_after_days: Option<u32>,
+    pub prune_blobs_after_days: Option<u32>,
+    pub retention_sweep_interval_secs: u64,
 }
 
 impl AppConfig {
@@ -63,6 +69,13 @@ impl AppConfig {
             .filter(|&n| n > 0)
             .unwrap_or(DEFAULT_MAX_UPLOAD_BYTES);
         let demo_mode = parse_bool_env("DEMO_MODE", false);
+        let archive_after_days =
+            parse_optional_days_env("ARCHIVE_AFTER_DAYS", Some(DEFAULT_ARCHIVE_AFTER_DAYS));
+        let prune_blobs_after_days = parse_optional_days_env("PRUNE_BLOBS_AFTER_DAYS", None);
+        let retention_sweep_interval_secs = parse_retention_interval_env(
+            "RETENTION_SWEEP_INTERVAL_SECS",
+            DEFAULT_RETENTION_SWEEP_INTERVAL_SECS,
+        );
 
         Ok(Self {
             port,
@@ -75,6 +88,9 @@ impl AppConfig {
             mcp_api_token,
             max_upload_bytes,
             demo_mode,
+            archive_after_days,
+            prune_blobs_after_days,
+            retention_sweep_interval_secs,
         })
     }
 }
@@ -168,4 +184,142 @@ fn load_or_create_secret(data_dir: &Path, stateless_s3: bool) -> anyhow::Result<
     let encoded = hex::encode(bytes);
     fs::write(&secret_path, &encoded)?;
     Ok(bytes.to_vec())
+}
+
+fn parse_optional_days_env(name: &str, default: Option<u32>) -> Option<u32> {
+    parse_optional_days_value(env::var(name).ok().as_deref(), name, default)
+}
+
+fn parse_optional_days_value(raw: Option<&str>, name: &str, default: Option<u32>) -> Option<u32> {
+    let Some(raw) = raw else {
+        return default;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return default;
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "0" | "false" | "none" => return None,
+        _ => {}
+    }
+    match trimmed.parse::<u32>() {
+        Ok(days) if days > 0 => Some(days),
+        _ => {
+            tracing::warn!(
+                env = name,
+                value = %trimmed,
+                default = ?default,
+                "Invalid retention days value; falling back to default"
+            );
+            default
+        }
+    }
+}
+
+fn parse_retention_interval_env(name: &str, default: u64) -> u64 {
+    parse_retention_interval_value(env::var(name).ok().as_deref(), name, default)
+}
+
+fn parse_retention_interval_value(raw: Option<&str>, name: &str, default: u64) -> u64 {
+    let Some(raw) = raw else {
+        return default.max(MIN_RETENTION_SWEEP_INTERVAL_SECS);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return default.max(MIN_RETENTION_SWEEP_INTERVAL_SECS);
+    }
+    match trimmed.parse::<u64>() {
+        Ok(secs) => secs.max(MIN_RETENTION_SWEEP_INTERVAL_SECS),
+        Err(_) => {
+            tracing::warn!(
+                env = name,
+                value = %trimmed,
+                default = default,
+                "Invalid retention sweep interval; falling back to default"
+            );
+            default.max(MIN_RETENTION_SWEEP_INTERVAL_SECS)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_optional_days_handles_defaults_disable_and_invalid() {
+        assert_eq!(
+            parse_optional_days_value(None, "ARCHIVE_AFTER_DAYS", Some(30)),
+            Some(30)
+        );
+        assert_eq!(
+            parse_optional_days_value(Some("  "), "ARCHIVE_AFTER_DAYS", Some(30)),
+            Some(30)
+        );
+        assert_eq!(
+            parse_optional_days_value(Some("14"), "ARCHIVE_AFTER_DAYS", Some(30)),
+            Some(14)
+        );
+        assert_eq!(
+            parse_optional_days_value(Some("0"), "ARCHIVE_AFTER_DAYS", Some(30)),
+            None
+        );
+        assert_eq!(
+            parse_optional_days_value(Some("FALSE"), "ARCHIVE_AFTER_DAYS", Some(30)),
+            None
+        );
+        assert_eq!(
+            parse_optional_days_value(Some("none"), "ARCHIVE_AFTER_DAYS", Some(30)),
+            None
+        );
+        assert_eq!(
+            parse_optional_days_value(Some("-5"), "ARCHIVE_AFTER_DAYS", Some(30)),
+            Some(30)
+        );
+        assert_eq!(
+            parse_optional_days_value(Some("abc"), "ARCHIVE_AFTER_DAYS", Some(30)),
+            Some(30)
+        );
+
+        assert_eq!(
+            parse_optional_days_value(None, "PRUNE_BLOBS_AFTER_DAYS", None),
+            None
+        );
+        assert_eq!(
+            parse_optional_days_value(Some("90"), "PRUNE_BLOBS_AFTER_DAYS", None),
+            Some(90)
+        );
+        assert_eq!(
+            parse_optional_days_value(Some("0"), "PRUNE_BLOBS_AFTER_DAYS", None),
+            None
+        );
+        assert_eq!(
+            parse_optional_days_value(Some("invalid"), "PRUNE_BLOBS_AFTER_DAYS", None),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_retention_interval_clamps_and_defaults() {
+        assert_eq!(
+            parse_retention_interval_value(None, "RETENTION_SWEEP_INTERVAL_SECS", 3600),
+            3600
+        );
+        assert_eq!(
+            parse_retention_interval_value(Some(""), "RETENTION_SWEEP_INTERVAL_SECS", 3600),
+            3600
+        );
+        assert_eq!(
+            parse_retention_interval_value(Some("10"), "RETENTION_SWEEP_INTERVAL_SECS", 3600),
+            60
+        );
+        assert_eq!(
+            parse_retention_interval_value(Some("7200"), "RETENTION_SWEEP_INTERVAL_SECS", 3600),
+            7200
+        );
+        assert_eq!(
+            parse_retention_interval_value(Some("bad"), "RETENTION_SWEEP_INTERVAL_SECS", 3600),
+            3600
+        );
+    }
 }

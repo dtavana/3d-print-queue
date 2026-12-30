@@ -17,9 +17,10 @@ use crate::api::{
 use crate::db;
 use crate::error::AppError;
 use crate::models::{
-    CreateItemRequest, FilamentInput, PrinterLiveState, PrinterRecord, ServerEvent,
-    UpdateItemRequest,
+    ArchivedFilter, CreateItemRequest, FilamentInput, ListItemsQuery, PrinterLiveState,
+    PrinterRecord, ServerEvent, UpdateItemRequest,
 };
+use crate::retention;
 
 const PROTOCOL_VERSION: &str = "2025-03-26";
 const SERVER_INSTRUCTIONS: &str = "PrintQueue manages a personal Bambu Lab 3D print queue over a remote HTTP MCP server (no access to client local disks). Use get_printers_status to inspect live printer telemetry and loaded AMS filaments (serials are masked; LAN IPs and access codes are omitted), list_queue / get_print_item to check queued prints, update_print_item / delete_print_item to organize the queue, and create_studio_link to generate a signed bambustudio:// handoff URL. For attaching .3mf/.stl/.step/image files larger than ~30 KB, do NOT pass file_base64: call queue_print with upload_file_name (metadata only) or create_file_upload_url on an existing item to mint an expiring signed HTTP PUT/POST upload URL, then upload directly from your shell via `curl -fsS -X PUT --data-binary @/path/to/file \"<upload_url>\"` (or `curl -fsS -X POST -F \"file=@/path/to/file\" \"<upload_url>\"`, or PowerShell `Invoke-RestMethod -Method Put -InFile /path/to/file \"<upload_url>\"`). Uploading a .3mf automatically parses plates, thumbnails, and filaments and promotes stage from 'idea' to 'ready'. Reserve file_base64 for small files (<= ~30 KB) or clients without shell/HTTP access.";
@@ -301,14 +302,37 @@ struct ListQueueArgs {
     stage: Option<String>,
     printer_id: Option<String>,
     search: Option<String>,
+    archived: Option<String>,
     limit: Option<usize>,
+}
+
+fn build_mcp_list_items_query(parsed: &ListQueueArgs, archived: ArchivedFilter) -> ListItemsQuery {
+    ListItemsQuery {
+        archived,
+        q: parsed
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        limit: None,
+        offset: None,
+        disable_default_limit: true,
+    }
 }
 
 async fn tool_list_queue(state: &AppState, args: Value) -> Result<Value, String> {
     let parsed: ListQueueArgs =
         serde_json::from_value(args).map_err(|e| format!("invalid arguments: {e}"))?;
+    let archived = match parsed.archived.as_deref() {
+        Some(raw) => ArchivedFilter::parse(raw).ok_or_else(|| {
+            format!("invalid archived filter '{raw}'; expected exclude, only, or include")
+        })?,
+        None => ArchivedFilter::Exclude,
+    };
     let (trays, ext) = state.mqtt.get_primary_ams().await;
-    let mut items = db::list_items(&state.pool, &trays, ext.as_ref())
+    let query = build_mcp_list_items_query(&parsed, archived);
+    let mut items = db::list_items_filtered(&state.pool, &query, &trays, ext.as_ref())
         .await
         .map_err(|e| format_app_error(e.into()))?;
 
@@ -676,7 +700,7 @@ async fn tool_delete_print_item(state: &AppState, args: Value) -> Result<Value, 
     if id.is_empty() {
         return Err("item_id is required".to_string());
     }
-    let deleted = db::delete_item(&state.pool, &id)
+    let deleted = retention::delete_item_with_blobs(&state.pool, &state.storage, &id)
         .await
         .map_err(|e| format_app_error(e.into()))?;
     if !deleted {
@@ -797,6 +821,12 @@ fn tool_definitions() -> Value {
                     "search": {
                         "type": "string",
                         "description": "Case-insensitive substring match against title, notes, or tags."
+                    },
+                    "archived": {
+                        "type": "string",
+                        "enum": ["exclude", "only", "include"],
+                        "default": "exclude",
+                        "description": "Filter by archive status: 'exclude' (default, active queue), 'only' (archived items), or 'include' (both)."
                     },
                     "limit": {
                         "type": "integer",
@@ -1034,6 +1064,9 @@ mod tests {
                 mcp_api_token: Some("mcp-secret-123".to_string()),
                 max_upload_bytes,
                 demo_mode: false,
+                archive_after_days: Some(30),
+                prune_blobs_after_days: None,
+                retention_sweep_interval_secs: 3600,
             },
             pool,
             storage,
@@ -2248,5 +2281,126 @@ mod tests {
         );
 
         let _ = db::delete_item(&pool, &item_id).await;
+    }
+
+    #[test]
+    fn build_mcp_list_items_query_forwards_search_and_disables_default_limit() {
+        let args = ListQueueArgs {
+            stage: None,
+            printer_id: None,
+            search: Some("  bracket  ".to_string()),
+            archived: Some("only".to_string()),
+            limit: Some(150),
+        };
+        let q = build_mcp_list_items_query(&args, ArchivedFilter::Only);
+        assert_eq!(q.archived, ArchivedFilter::Only);
+        assert_eq!(q.q.as_deref(), Some("bracket"));
+        assert_eq!(q.limit, None);
+        assert!(q.disable_default_limit);
+    }
+
+    #[tokio::test]
+    async fn mcp_list_queue_archived_beyond_50_rows() {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            eprintln!("Skipping Postgres integration test (TEST_DATABASE_URL not set)");
+            return;
+        };
+        let admin_pool = PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&url)
+            .await
+            .unwrap();
+        let schema = format!("mcp_archive_test_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA \"{schema}\"")))
+            .execute(&admin_pool)
+            .await
+            .unwrap();
+        let separator = if url.contains('?') { '&' } else { '?' };
+        let scoped_url = format!("{url}{separator}options=-c%20search_path%3D{schema}");
+        let pool = db::init_pool(&scoped_url).await.unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = make_test_state(dir.path(), pool.clone(), 1024 * 1024);
+        let app = build_router(state);
+        let mcp_headers = [("host", "prints.example.test")];
+
+        for i in 0..55 {
+            let id = uuid::Uuid::new_v4().to_string();
+            let archived_at = format!("2026-11-{:02}T00:{:02}:00Z", 1 + (i / 24), i % 24);
+            let title = if i == 0 {
+                "Oldest Needle-00 Bracket".to_string()
+            } else {
+                format!("Archived Part {i:02}")
+            };
+            sqlx::query(
+                "INSERT INTO print_items (id, title, stage, position, priority, created_at, updated_at, completed_at, archived_at)
+                 VALUES ($1, $2, 'done', $3, 'normal', $4, $4, $4, $4)",
+            )
+            .bind(&id)
+            .bind(&title)
+            .bind((i as f64) * 1000.0)
+            .bind(&archived_at)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        // Default list_queue excludes archived
+        let (status, active_body) =
+            mcp_tool_call(app.clone(), 1, "list_queue", json!({}), &mcp_headers).await;
+        assert_eq!(status, StatusCode::OK);
+        let active_payload: Value = serde_json::from_str(
+            active_body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(active_payload["total"], 0);
+
+        // archived: "only" with limit 75 returns all 55 rows instead of truncating at 50
+        let (status, arch_body) = mcp_tool_call(
+            app.clone(),
+            2,
+            "list_queue",
+            json!({ "archived": "only", "limit": 75 }),
+            &mcp_headers,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let arch_payload: Value =
+            serde_json::from_str(arch_body["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(arch_payload["total"], 55);
+        assert_eq!(arch_payload["returned"], 55);
+
+        // Search finds the oldest archived item beyond row 50
+        let (status, search_body) = mcp_tool_call(
+            app,
+            3,
+            "list_queue",
+            json!({ "archived": "only", "search": "needle-00" }),
+            &mcp_headers,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let search_payload: Value = serde_json::from_str(
+            search_body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(search_payload["total"], 1);
+        assert_eq!(
+            search_payload["items"][0]["title"],
+            "Oldest Needle-00 Bracket"
+        );
+
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP SCHEMA \"{schema}\" CASCADE"
+        )))
+        .execute(&admin_pool)
+        .await
+        .unwrap();
     }
 }

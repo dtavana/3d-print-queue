@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { BookOpen, Box, LayoutGrid, List, Plus, Search, Sparkles } from 'lucide-react'
+import { Archive, BookOpen, Box, LayoutGrid, List, Plus, Search, Sparkles } from 'lucide-react'
 import { api, useLiveEvents } from './lib/api'
 import { filterItems, parseShareParams, STAGES } from './lib/ams'
 import { amsStateSignature, applyPendingMoves, type PendingMove } from './lib/queueSync'
@@ -12,6 +12,7 @@ import { QuickCaptureDialog } from './components/QuickCaptureDialog'
 import { ItemDetailSheet } from './components/ItemDetailSheet'
 import { PrintersSettingsDialog } from './components/PrintersSettingsDialog'
 import { DocsDialog } from './components/DocsDialog'
+import { ArchiveDialog } from './components/ArchiveDialog'
 import { ThemeToggle } from './components/ThemeToggle'
 import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
@@ -38,6 +39,9 @@ export default function App() {
     notes: string
   } | null>(null)
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null)
+  const [selectedArchivedItem, setSelectedArchivedItem] = useState<PrintItem | null>(null)
+  const [reopenArchiveOnDetailClose, setReopenArchiveOnDetailClose] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [docsOpen, setDocsOpen] = useState(false)
 
@@ -149,9 +153,22 @@ export default function App() {
   )
 
   const selectedItem = useMemo(
-    () => items.find((i) => i.id === selectedItemId) ?? null,
-    [items, selectedItemId],
+    () => items.find((i) => i.id === selectedItemId) ?? selectedArchivedItem,
+    [items, selectedItemId, selectedArchivedItem],
   )
+
+  const upsertActiveItem = useCallback((item: PrintItem) => {
+    latestAppliedRefreshSeqRef.current = ++refreshSeqRef.current
+    setItems((prev) => {
+      const exists = prev.some((i) => i.id === item.id)
+      return exists ? prev.map((i) => (i.id === item.id ? item : i)) : [item, ...prev]
+    })
+  }, [])
+
+  const removeActiveItem = useCallback((itemId: string) => {
+    latestAppliedRefreshSeqRef.current = ++refreshSeqRef.current
+    setItems((prev) => prev.filter((i) => i.id !== itemId))
+  }, [])
 
   const handleMoveItem = async (itemId: string, newStage: ItemStage, newPosition: number) => {
     const seq = ++moveSeqRef.current
@@ -240,6 +257,16 @@ export default function App() {
               systemTheme={systemTheme}
               onChange={setPreference}
             />
+
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setArchiveOpen(true)}
+              aria-label="Open Archive"
+            >
+              <Archive className="h-4 w-4" />
+              <span className="hidden sm:inline">Archive</span>
+            </Button>
 
             <Button
               variant="ghost"
@@ -395,14 +422,63 @@ export default function App() {
         item={selectedItem}
         open={Boolean(selectedItem)}
         onOpenChange={(open) => {
-          if (!open) setSelectedItemId(null)
+          if (!open) {
+            setSelectedItemId(null)
+            setSelectedArchivedItem(null)
+            if (reopenArchiveOnDetailClose) {
+              setReopenArchiveOnDetailClose(false)
+              setArchiveOpen(true)
+            }
+          }
         }}
         onUpdated={(updated) => {
-          setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)))
+          if (updated.archived_at) {
+            removeActiveItem(updated.id)
+            if (selectedItemId === updated.id) {
+              setSelectedItemId(null)
+            }
+            if (selectedArchivedItem?.id === updated.id) {
+              setSelectedArchivedItem(updated)
+            }
+          } else {
+            upsertActiveItem(updated)
+            if (selectedArchivedItem?.id === updated.id) {
+              setSelectedArchivedItem(null)
+              setSelectedItemId(updated.id)
+            }
+          }
         }}
         onDeleted={(id) => {
-          setItems((prev) => prev.filter((i) => i.id !== id))
-          setSelectedItemId(null)
+          removeActiveItem(id)
+          if (selectedItemId === id) {
+            setSelectedItemId(null)
+          }
+          if (selectedArchivedItem?.id === id) {
+            setSelectedArchivedItem(null)
+            if (reopenArchiveOnDetailClose) {
+              setReopenArchiveOnDetailClose(false)
+              setArchiveOpen(true)
+            }
+          }
+        }}
+      />
+
+      <ArchiveDialog
+        open={archiveOpen}
+        onOpenChange={setArchiveOpen}
+        onSelectItem={(item) => {
+          setArchiveOpen(false)
+          setReopenArchiveOnDetailClose(true)
+          setSelectedArchivedItem(item)
+        }}
+        onUnarchived={(item) => {
+          upsertActiveItem(item)
+        }}
+        onReprinted={(item) => {
+          upsertActiveItem(item)
+        }}
+        onDeleted={(id) => {
+          removeActiveItem(id)
         }}
       />
 

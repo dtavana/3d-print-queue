@@ -25,12 +25,14 @@ use crate::config::AppConfig;
 use crate::db;
 use crate::error::AppError;
 use crate::models::{
-    CreateItemRequest, CreatePrinterRequest, ReorderItemRequest, ServerEvent, StudioLinkResponse,
-    UpdateItemRequest, UpdatePlateRequest, UpdatePrinterRequest, UploadUrlResponse,
+    ArchivedFilter, CreateItemRequest, CreatePrinterRequest, ListItemsQuery, ReorderItemRequest,
+    ServerEvent, StudioLinkResponse, UpdateItemRequest, UpdatePlateRequest, UpdatePrinterRequest,
+    UploadUrlResponse,
 };
 use crate::mqtt::{test_printer_connection, MqttManager};
+use crate::retention;
 use crate::scraper;
-use crate::storage::BlobStore;
+use crate::storage::{safe_blob_key, BlobStore};
 use crate::studio::{
     build_bambu_studio_mac_url, build_bambu_studio_url, sign_file_url, sign_upload_url,
     verify_signature, verify_upload_signature,
@@ -66,6 +68,9 @@ pub fn build_router(state: AppState) -> Router {
             "/api/items/{id}",
             get(get_item).patch(update_item).delete(delete_item),
         )
+        .route("/api/items/{id}/archive", post(archive_item))
+        .route("/api/items/{id}/unarchive", post(unarchive_item))
+        .route("/api/items/{id}/reprint", post(reprint_item))
         .route("/api/items/reorder", post(reorder_item))
         .route(
             "/api/items/{id}/files",
@@ -147,9 +152,43 @@ async fn events_sse(
     )
 }
 
-async fn list_items(State(state): State<AppState>) -> Result<impl IntoResponse, AppError> {
+#[derive(Deserialize)]
+struct ListItemsParams {
+    archived: Option<String>,
+    q: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+async fn list_items(
+    State(state): State<AppState>,
+    Query(params): Query<ListItemsParams>,
+) -> Result<impl IntoResponse, AppError> {
+    let archived = match params.archived.as_deref() {
+        Some(raw) => ArchivedFilter::parse(raw).ok_or_else(|| {
+            AppError::BadRequest(format!(
+                "invalid archived filter '{raw}'; expected exclude, only, or include"
+            ))
+        })?,
+        None => ArchivedFilter::Exclude,
+    };
+    let query = ListItemsQuery {
+        archived,
+        q: params.q,
+        limit: params.limit,
+        offset: params.offset,
+        disable_default_limit: false,
+    };
     let (trays, ext) = state.mqtt.get_primary_ams().await;
-    let items = db::list_items(&state.pool, &trays, ext.as_ref()).await?;
+    let items = if query.archived == ArchivedFilter::Exclude
+        && query.q.is_none()
+        && query.limit.is_none()
+        && query.offset.is_none()
+    {
+        db::list_items(&state.pool, &trays, ext.as_ref()).await?
+    } else {
+        db::list_items_filtered(&state.pool, &query, &trays, ext.as_ref()).await?
+    };
     Ok(Json(items))
 }
 
@@ -225,7 +264,7 @@ async fn delete_item(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, AppError> {
-    let deleted = db::delete_item(&state.pool, &id).await?;
+    let deleted = retention::delete_item_with_blobs(&state.pool, &state.storage, &id).await?;
     if !deleted {
         return Err(AppError::NotFound(format!("item {id} not found")));
     }
@@ -233,6 +272,68 @@ async fn delete_item(
         reason: "item_deleted".to_string(),
     });
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn archive_item(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    match db::archive_item(&state.pool, &id).await? {
+        db::ArchiveOutcome::NotFound => {
+            return Err(AppError::NotFound(format!("item {id} not found")));
+        }
+        db::ArchiveOutcome::NotDone => {
+            return Err(AppError::BadRequest(
+                "only items in 'done' stage can be archived".to_string(),
+            ));
+        }
+        db::ArchiveOutcome::Archived => {}
+    }
+
+    let (trays, ext) = state.mqtt.get_primary_ams().await;
+    let item = db::get_item(&state.pool, &id, &trays, ext.as_ref())
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("item {id} not found")))?;
+    let _ = state.events_tx.send(ServerEvent::QueueUpdated {
+        reason: "item_archived".to_string(),
+    });
+    Ok(Json(item))
+}
+
+async fn unarchive_item(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let ok = db::unarchive_item(&state.pool, &id).await?;
+    if !ok {
+        return Err(AppError::NotFound(format!("item {id} not found")));
+    }
+    let (trays, ext) = state.mqtt.get_primary_ams().await;
+    let item = db::get_item(&state.pool, &id, &trays, ext.as_ref())
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("item {id} not found")))?;
+    let _ = state.events_tx.send(ServerEvent::QueueUpdated {
+        reason: "item_unarchived".to_string(),
+    });
+    Ok(Json(item))
+}
+
+async fn reprint_item(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, AppError> {
+    let ok = db::reprint_item(&state.pool, &id).await?;
+    if !ok {
+        return Err(AppError::NotFound(format!("item {id} not found")));
+    }
+    let (trays, ext) = state.mqtt.get_primary_ams().await;
+    let item = db::get_item(&state.pool, &id, &trays, ext.as_ref())
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("item {id} not found")))?;
+    let _ = state.events_tx.send(ServerEvent::QueueUpdated {
+        reason: "item_reprinted".to_string(),
+    });
+    Ok(Json(item))
 }
 
 async fn reorder_item(
@@ -784,15 +885,23 @@ async fn download_file(
 }
 
 async fn serve_stored_file(state: &AppState, file_id: &str) -> Result<Response, AppError> {
-    let (orig_name, stored_path, file_type) = db::get_file_record(&state.pool, file_id)
+    let (orig_name, stored_path, file_type, pruned_at) = db::get_file_record(&state.pool, file_id)
         .await?
         .ok_or_else(|| AppError::NotFound("file not found".to_string()))?;
 
-    let object_key = if file_type == "image" {
-        format!("thumbnails/{stored_path}")
+    if pruned_at.is_some() {
+        return Err(AppError::NotFound(
+            "file blob has been pruned by retention policy".to_string(),
+        ));
+    }
+
+    let default_prefix = if file_type == "image" {
+        "thumbnails"
     } else {
-        format!("files/{stored_path}")
+        "files"
     };
+    let object_key = safe_blob_key(&stored_path, default_prefix)
+        .ok_or_else(|| AppError::NotFound("file not found".to_string()))?;
     let bytes = state
         .storage
         .get(&object_key)

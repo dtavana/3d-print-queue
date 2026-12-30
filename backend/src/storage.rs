@@ -73,7 +73,6 @@ impl BlobStore {
         }
     }
 
-    #[allow(dead_code)]
     pub async fn delete(&self, key: &str) -> anyhow::Result<()> {
         let path = ObjectPath::from(key);
         match self.inner.delete(&path).await {
@@ -81,6 +80,48 @@ impl BlobStore {
             Err(err) => Err(err.into()),
         }
     }
+}
+
+/// Validates and normalizes a DB-sourced blob reference into a safe `BlobStore` key.
+///
+/// Skips external `http://` / `https://` URLs (`None`), rejects path traversal, backslashes,
+/// leading slashes, control characters, and nested subdirectories, and accepts both bare
+/// filenames (`"<leaf>"` -> `"<default_prefix>/<leaf>"`) and already-prefixed keys
+/// (`"files/<leaf>"` or `"thumbnails/<leaf>"`).
+pub fn safe_blob_key(raw: &str, default_prefix: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return None;
+    }
+    if trimmed.starts_with('/') || trimmed.contains('\\') || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+
+    let normalized_default = default_prefix.trim_matches('/');
+    if !matches!(normalized_default, "files" | "thumbnails") {
+        return None;
+    }
+
+    if let Some((prefix, leaf)) = trimmed.split_once('/') {
+        if !matches!(prefix, "files" | "thumbnails")
+            || leaf.is_empty()
+            || leaf == "."
+            || leaf == ".."
+            || leaf.contains('/')
+        {
+            return None;
+        }
+        return Some(format!("{prefix}/{leaf}"));
+    }
+
+    if trimmed == "." || trimmed == ".." {
+        return None;
+    }
+    Some(format!("{normalized_default}/{trimmed}"))
 }
 
 #[cfg(test)]
@@ -104,5 +145,47 @@ mod tests {
 
         store.delete("files/sample.3mf").await.unwrap();
         assert!(store.get("files/sample.3mf").await.unwrap().is_none());
+    }
+
+    #[test]
+    fn safe_blob_key_validates_and_normalizes_paths() {
+        assert_eq!(
+            safe_blob_key("sample.3mf", "files").as_deref(),
+            Some("files/sample.3mf")
+        );
+        assert_eq!(
+            safe_blob_key("  thumb_1.png ", "thumbnails").as_deref(),
+            Some("thumbnails/thumb_1.png")
+        );
+        assert_eq!(
+            safe_blob_key("files/demo-123.3mf", "files").as_deref(),
+            Some("files/demo-123.3mf")
+        );
+        assert_eq!(
+            safe_blob_key("thumbnails/demo-123.png", "thumbnails").as_deref(),
+            Some("thumbnails/demo-123.png")
+        );
+
+        assert_eq!(
+            safe_blob_key("https://example.com/thumb.png", "thumbnails"),
+            None
+        );
+        assert_eq!(
+            safe_blob_key("HTTP://example.com/thumb.png", "thumbnails"),
+            None
+        );
+        assert_eq!(safe_blob_key("", "files"), None);
+        assert_eq!(safe_blob_key("   ", "files"), None);
+        assert_eq!(safe_blob_key(".", "files"), None);
+        assert_eq!(safe_blob_key("..", "files"), None);
+        assert_eq!(safe_blob_key("../secret", "files"), None);
+        assert_eq!(safe_blob_key("files/../secret", "files"), None);
+        assert_eq!(safe_blob_key("files/..", "files"), None);
+        assert_eq!(safe_blob_key("files/.", "files"), None);
+        assert_eq!(safe_blob_key("/files/sample.3mf", "files"), None);
+        assert_eq!(safe_blob_key("files\\sample.3mf", "files"), None);
+        assert_eq!(safe_blob_key("other/sample.3mf", "files"), None);
+        assert_eq!(safe_blob_key("files/sub/sample.3mf", "files"), None);
+        assert_eq!(safe_blob_key("sample\0.3mf", "files"), None);
     }
 }
