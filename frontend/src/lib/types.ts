@@ -70,6 +70,7 @@ export interface ItemFile {
   parsed_metadata: unknown
   download_url: string
   created_at: string
+  pruned_at?: string | null
 }
 
 export interface ItemPlate {
@@ -132,6 +133,8 @@ export interface PrintItem {
   created_at: string
   updated_at: string
   completed_at: string | null
+  archived_at?: string | null
+  blobs_pruned_at?: string | null
   files: ItemFile[]
   plates: ItemPlate[]
   filaments: ItemFilament[]

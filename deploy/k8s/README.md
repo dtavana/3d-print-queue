@@ -47,3 +47,8 @@ kubectl exec -n garage-system garage-0 -- /garage bucket allow --read --write --
   curl -i "https://prints.example.com/api/public/files/test/test.3mf?exp=0&sig=bad"
   ```
 - Ensure the pod can reach your P2S LAN IP on TCP port `8883` (keep Bambu Cloud / Handy enabled — LAN-only mode is not required).
+
+## Optional Retention & Archive Environment Variables
+- `ARCHIVE_AFTER_DAYS`: Days after completion before `done` items are automatically archived (`30` by default; `0`, `false`, or `none` disables).
+- `PRUNE_BLOBS_AFTER_DAYS`: Days after archiving before attached `.3mf`/`.stl`/`.step` and thumbnail blobs are pruned from storage while preserving item metadata and `print_history` (disabled by default; `0`, `false`, or `none` disables).
+- `RETENTION_SWEEP_INTERVAL_SECS`: Background retention sweep interval in seconds (`3600` by default, minimum `60`).

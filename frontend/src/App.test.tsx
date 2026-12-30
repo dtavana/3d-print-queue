@@ -1,4 +1,4 @@
-import { act, render, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComponentProps } from 'react'
 import { amsStateSignature, applyPendingMoves, type PendingMove } from './lib/queueSync'
@@ -31,6 +31,10 @@ vi.mock('./lib/api', async (importOriginal) => {
       listItems: vi.fn(),
       listPrinters: vi.fn(),
       reorderItem: vi.fn(),
+      archiveItem: vi.fn(),
+      unarchiveItem: vi.fn(),
+      reprintItem: vi.fn(),
+      deleteItem: vi.fn(),
     },
   }
 })
@@ -339,6 +343,10 @@ describe('App SSE refresh and optimistic move handling', () => {
   const mockListItems = vi.mocked(api.listItems)
   const mockListPrinters = vi.mocked(api.listPrinters)
   const mockReorderItem = vi.mocked(api.reorderItem)
+  const mockArchiveItem = vi.mocked(api.archiveItem)
+  const mockUnarchiveItem = vi.mocked(api.unarchiveItem)
+  const mockReprintItem = vi.mocked(api.reprintItem)
+  const mockDeleteItem = vi.mocked(api.deleteItem)
 
   beforeEach(() => {
     window.localStorage.clear()
@@ -348,6 +356,10 @@ describe('App SSE refresh and optimistic move handling', () => {
     mockListItems.mockReset()
     mockListPrinters.mockReset()
     mockReorderItem.mockReset()
+    mockArchiveItem.mockReset()
+    mockUnarchiveItem.mockReset()
+    mockReprintItem.mockReset()
+    mockDeleteItem.mockReset()
   })
 
   afterEach(() => {
@@ -618,6 +630,118 @@ describe('App SSE refresh and optimistic move handling', () => {
     await waitFor(() => expect(mockListItems).toHaveBeenCalledTimes(3))
     expect(getColumnCount(container, 'done')).toBe(6)
     expect(within(doneCol).getByText('Newly Finished Part')).toBeTruthy()
+  })
+
+  it('lazily fetches archived=only when Archive opens, archives Done item, and preserves unarchived/reprinted items across stale SSE refreshes', async () => {
+    const activeIdea = makeItem({
+      id: 'idea-active',
+      title: 'Active Idea Part',
+      stage: 'idea',
+    })
+    const activeDone = makeItem({
+      id: 'done-active',
+      title: 'Active Done Part',
+      stage: 'done',
+      completed_at: '2026-12-20T00:00:00Z',
+    })
+    const archivedDone = makeItem({
+      id: 'arch-1',
+      title: 'Old Archived Bracket',
+      stage: 'done',
+      completed_at: '2026-11-01T00:00:00Z',
+      archived_at: '2026-12-01T00:00:00Z',
+    })
+    const prunedArchived = makeItem({
+      id: 'arch-2',
+      title: 'Pruned Archived Spool',
+      stage: 'done',
+      completed_at: '2026-10-01T00:00:00Z',
+      archived_at: '2026-11-01T00:00:00Z',
+      blobs_pruned_at: '2026-12-15T00:00:00Z',
+    })
+
+    const staleSseRefresh = deferred<PrintItem[]>()
+
+    mockListItems.mockImplementation(async (params) => {
+      if (params?.archived === 'only') {
+        return [archivedDone, prunedArchived]
+      }
+      // First call: initial active items; Second call (triggered by stale SSE): stale active items
+      if (mockListItems.mock.calls.filter((c) => !c[0]).length === 2) {
+        return staleSseRefresh.promise
+      }
+      return [activeIdea, activeDone]
+    })
+    mockListPrinters.mockResolvedValue([makePrinter()])
+    mockArchiveItem.mockResolvedValueOnce({
+      ...activeDone,
+      archived_at: '2026-12-29T12:00:00Z',
+    })
+    mockUnarchiveItem.mockResolvedValueOnce({
+      ...archivedDone,
+      archived_at: null,
+    })
+    mockReprintItem.mockResolvedValueOnce({
+      ...prunedArchived,
+      stage: 'ready',
+      quantity_printed: 0,
+      completed_at: null,
+      archived_at: null,
+    })
+
+    const { container } = render(<App />)
+
+    await waitFor(() => expect(getColumnCount(container, 'done')).toBe(1))
+    expect(mockListItems).toHaveBeenCalledTimes(1)
+    expect(mockListItems).toHaveBeenCalledWith()
+
+    // 1. Archive active Done item from ItemDetailSheet
+    fireEvent.click(screen.getByText('Active Done Part'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Archive' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
+
+    await waitFor(() => expect(mockArchiveItem).toHaveBeenCalledWith('done-active'))
+    await waitFor(() => expect(getColumnCount(container, 'done')).toBe(0))
+
+    // 2. Open ArchiveDialog -> lazy fetches archived=only
+    fireEvent.click(screen.getByRole('button', { name: 'Open Archive' }))
+    await waitFor(() => {
+      expect(mockListItems).toHaveBeenCalledWith({ archived: 'only' })
+    })
+    await waitFor(() => expect(screen.getByText('Old Archived Bracket')).toBeTruthy())
+    expect(screen.getByText('Pruned Archived Spool')).toBeTruthy()
+
+    // 3. Click Details on an archived item -> closes ArchiveDialog, opens ItemDetailSheet; closing returns to ArchiveDialog
+    fireEvent.click(screen.getAllByRole('button', { name: 'Details' })[0])
+    await waitFor(() => expect(screen.queryByText('Archived Prints')).toBeNull())
+    expect(screen.getByRole('button', { name: 'Unarchive' })).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0])
+    await waitFor(() => expect(screen.getByText('Archived Prints')).toBeTruthy())
+
+    // 4. Fire stale SSE queue_updated while unarchiving Old Archived Bracket
+    const es = MockEventSource.instances[0]
+    act(() => {
+      es.emit('queue_updated', { type: 'queue_updated', reason: 'background' })
+    })
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Unarchive' })[0])
+    await waitFor(() => expect(mockUnarchiveItem).toHaveBeenCalledWith('arch-1'))
+    expect(getColumnCount(container, 'done')).toBe(1)
+
+    // Resolving stale SSE refresh must NOT drop the unarchived item from Done
+    await act(async () => {
+      staleSseRefresh.resolve([activeIdea])
+      await staleSseRefresh.promise
+    })
+    expect(getColumnCount(container, 'done')).toBe(1)
+
+    // 5. Reprint pruned archived item -> moves to Ready column
+    fireEvent.click(screen.getByRole('button', { name: 'Reprint' }))
+    await waitFor(() => expect(mockReprintItem).toHaveBeenCalledWith('arch-2'))
+    expect(getColumnCount(container, 'ready')).toBe(1)
+    expect(within(screen.getByRole('dialog')).queryByText('Pruned Archived Spool')).toBeNull()
+    const readyCol = container.querySelector('[data-stage="ready"]') as HTMLElement
+    expect(within(readyCol).getByText('Pruned Archived Spool')).toBeTruthy()
   })
 })
 

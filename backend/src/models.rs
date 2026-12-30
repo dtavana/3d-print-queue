@@ -178,6 +178,7 @@ pub struct ItemFileResponse {
     pub parsed_metadata: Option<serde_json::Value>,
     pub download_url: String,
     pub created_at: String,
+    pub pruned_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -262,6 +263,8 @@ pub struct PrintItemResponse {
     pub created_at: String,
     pub updated_at: String,
     pub completed_at: Option<String>,
+    pub archived_at: Option<String>,
+    pub blobs_pruned_at: Option<String>,
     pub files: Vec<ItemFileResponse>,
     pub plates: Vec<ItemPlateResponse>,
     pub filaments: Vec<ItemFilamentResponse>,
@@ -363,6 +366,34 @@ pub struct StudioLinkResponse {
     pub download_url: Option<String>,
     pub filename: Option<String>,
     pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ArchivedFilter {
+    #[default]
+    Exclude,
+    Only,
+    Include,
+}
+
+impl ArchivedFilter {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "exclude" => Some(Self::Exclude),
+            "only" => Some(Self::Only),
+            "include" => Some(Self::Include),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ListItemsQuery {
+    pub archived: ArchivedFilter,
+    pub q: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+    pub disable_default_limit: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

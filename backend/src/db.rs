@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use chrono::Utc;
-use sqlx::postgres::PgPoolOptions;
-use sqlx::{PgPool, Row};
+use sqlx::postgres::{PgPoolOptions, PgRow};
+use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use uuid::Uuid;
 
 use crate::matching::{
@@ -10,12 +10,13 @@ use crate::matching::{
     normalize_material, JobMatchCandidate, JobMatchSource,
 };
 use crate::models::{
-    AmsTray, CreateItemRequest, CreatePrinterRequest, FilamentInput, ItemFilamentResponse,
-    ItemFileResponse, ItemPlateResponse, ItemPriority, ItemStage, PrintItemResponse,
-    PrinterLiveState, PrinterRecord, PrinterResponse, ReorderItemRequest, UpdateItemRequest,
-    UpdatePlateRequest, UpdatePrinterRequest,
+    AmsTray, ArchivedFilter, CreateItemRequest, CreatePrinterRequest, FilamentInput,
+    ItemFilamentResponse, ItemFileResponse, ItemPlateResponse, ItemPriority, ItemStage,
+    ListItemsQuery, PrintItemResponse, PrinterLiveState, PrinterRecord, PrinterResponse,
+    ReorderItemRequest, UpdateItemRequest, UpdatePlateRequest, UpdatePrinterRequest,
 };
 use crate::scraper::detect_site;
+use crate::storage::safe_blob_key;
 use crate::threemf::ParsedThreeMf;
 
 pub async fn init_pool(database_url: &str) -> anyhow::Result<PgPool> {
@@ -189,24 +190,316 @@ pub async fn delete_printer(pool: &PgPool, id: &str) -> sqlx::Result<bool> {
     Ok(res.rows_affected() > 0)
 }
 
+pub fn escape_like_pattern(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveOutcome {
+    NotFound,
+    NotDone,
+    Archived,
+}
+
+struct ItemRowData {
+    id: String,
+    title: String,
+    notes: String,
+    stage: String,
+    position: f64,
+    priority: String,
+    source_url: Option<String>,
+    source_site: Option<String>,
+    thumbnail_path: Option<String>,
+    quantity_target: i64,
+    quantity_printed: i64,
+    printer_id: Option<String>,
+    tags_json: String,
+    estimated_print_seconds: Option<i64>,
+    external_session_id: Option<String>,
+    external_session_provider: Option<String>,
+    created_at: String,
+    updated_at: String,
+    completed_at: Option<String>,
+    archived_at: Option<String>,
+    blobs_pruned_at: Option<String>,
+}
+
+fn row_to_item_data(r: &PgRow) -> ItemRowData {
+    ItemRowData {
+        id: r.get("id"),
+        title: r.get("title"),
+        notes: r.get("notes"),
+        stage: r.get("stage"),
+        position: r.get("position"),
+        priority: r.get("priority"),
+        source_url: r.get("source_url"),
+        source_site: r.get("source_site"),
+        thumbnail_path: r.get("thumbnail_path"),
+        quantity_target: r.get("quantity_target"),
+        quantity_printed: r.get("quantity_printed"),
+        printer_id: r.get("printer_id"),
+        tags_json: r.get("tags_json"),
+        estimated_print_seconds: r.get("estimated_print_seconds"),
+        external_session_id: r.get("external_session_id"),
+        external_session_provider: r.get("external_session_provider"),
+        created_at: r.get("created_at"),
+        updated_at: r.get("updated_at"),
+        completed_at: r.get("completed_at"),
+        archived_at: r.get("archived_at"),
+        blobs_pruned_at: r.get("blobs_pruned_at"),
+    }
+}
+
+fn row_to_file_response(r: &PgRow) -> ItemFileResponse {
+    let file_id: String = r.get("id");
+    let meta: Option<String> = r.get("parsed_metadata_json");
+    ItemFileResponse {
+        download_url: format!("/api/files/{file_id}/download"),
+        id: file_id,
+        item_id: r.get("item_id"),
+        original_filename: r.get("original_filename"),
+        file_type: r.get("file_type"),
+        file_size_bytes: r.get("file_size_bytes"),
+        is_sliced: r.get("is_sliced"),
+        parsed_metadata: meta.and_then(|s| serde_json::from_str(&s).ok()),
+        created_at: r.get("created_at"),
+        pruned_at: r.get("pruned_at"),
+    }
+}
+
+fn row_to_plate_response(r: &PgRow) -> ItemPlateResponse {
+    let thumb: Option<String> = r.get("thumbnail_path");
+    ItemPlateResponse {
+        id: r.get("id"),
+        item_id: r.get("item_id"),
+        file_id: r.get("file_id"),
+        plate_index: r.get("plate_index"),
+        name: r.get("name"),
+        thumbnail_url: thumb.map(|f| format!("/api/thumbnails/{f}")),
+        estimated_print_seconds: r.get("estimated_print_seconds"),
+        filament_grams: r.get("filament_grams"),
+        quantity_target: r.get("quantity_target"),
+        quantity_printed: r.get("quantity_printed"),
+        status: r.get("status"),
+    }
+}
+
+fn row_to_filament_response(r: &PgRow) -> ItemFilamentResponse {
+    ItemFilamentResponse {
+        id: r.get("id"),
+        item_id: r.get("item_id"),
+        plate_id: r.get("plate_id"),
+        material: r.get("material"),
+        color_hex: r.get("color_hex"),
+        color_name: r.get("color_name"),
+        grams: r.get("grams"),
+        source: r.get("source"),
+    }
+}
+
+fn assemble_print_item(
+    row: ItemRowData,
+    files: Vec<ItemFileResponse>,
+    plates: Vec<ItemPlateResponse>,
+    filaments: Vec<ItemFilamentResponse>,
+    trays: &[AmsTray],
+    external_spool: Option<&AmsTray>,
+) -> PrintItemResponse {
+    let tags: Vec<String> = serde_json::from_str(&row.tags_json).unwrap_or_default();
+    let match_input = select_filaments_for_ams_match(&filaments);
+    let ams_match = evaluate_item_match(&match_input, trays, external_spool);
+    let (plate_level_filaments, item_level_raw): (Vec<_>, Vec<_>) =
+        filaments.into_iter().partition(|f| f.plate_id.is_some());
+    let mut response_filaments = plate_level_filaments;
+    response_filaments.extend(deduplicate_filaments(&item_level_raw));
+
+    PrintItemResponse {
+        id: row.id,
+        title: row.title,
+        notes: row.notes,
+        stage: row.stage,
+        position: row.position,
+        priority: row.priority,
+        source_url: row.source_url,
+        source_site: row.source_site,
+        thumbnail_url: row.thumbnail_path.map(|f| {
+            if f.starts_with("http://") || f.starts_with("https://") {
+                f
+            } else {
+                format!("/api/thumbnails/{f}")
+            }
+        }),
+        quantity_target: row.quantity_target,
+        quantity_printed: row.quantity_printed,
+        printer_id: row.printer_id,
+        tags,
+        estimated_print_seconds: row.estimated_print_seconds,
+        external_session_id: row.external_session_id,
+        external_session_provider: row.external_session_provider,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        completed_at: row.completed_at,
+        archived_at: row.archived_at,
+        blobs_pruned_at: row.blobs_pruned_at,
+        files,
+        plates,
+        filaments: response_filaments,
+        ams_match,
+    }
+}
+
 pub async fn list_items(
     pool: &PgPool,
     trays: &[AmsTray],
     external_spool: Option<&AmsTray>,
 ) -> sqlx::Result<Vec<PrintItemResponse>> {
-    let rows =
-        sqlx::query("SELECT id FROM print_items ORDER BY stage ASC, position ASC, created_at DESC")
-            .fetch_all(pool)
-            .await?;
+    list_items_filtered(pool, &ListItemsQuery::default(), trays, external_spool).await
+}
 
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let id: String = row.get("id");
-        if let Some(item) = get_item(pool, &id, trays, external_spool).await? {
-            out.push(item);
+pub async fn list_items_filtered(
+    pool: &PgPool,
+    query: &ListItemsQuery,
+    trays: &[AmsTray],
+    external_spool: Option<&AmsTray>,
+) -> sqlx::Result<Vec<PrintItemResponse>> {
+    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
+        "SELECT p.id, p.title, p.notes, p.stage, p.position, p.priority, p.source_url, p.source_site,
+                p.thumbnail_path, p.quantity_target, p.quantity_printed, p.printer_id, p.tags_json,
+                p.estimated_print_seconds, p.external_session_id, p.external_session_provider,
+                p.created_at, p.updated_at, p.completed_at, p.archived_at, p.blobs_pruned_at
+         FROM print_items p WHERE 1=1",
+    );
+
+    match query.archived {
+        ArchivedFilter::Exclude => {
+            qb.push(" AND p.archived_at IS NULL");
+        }
+        ArchivedFilter::Only => {
+            qb.push(" AND p.archived_at IS NOT NULL");
+        }
+        ArchivedFilter::Include => {}
+    }
+
+    if let Some(q) = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let pattern = format!("%{}%", escape_like_pattern(q));
+        qb.push(" AND (p.title ILIKE ");
+        qb.push_bind(pattern.clone());
+        qb.push(" ESCAPE '\\' OR p.notes ILIKE ");
+        qb.push_bind(pattern.clone());
+        qb.push(" ESCAPE '\\' OR COALESCE(p.source_site, '') ILIKE ");
+        qb.push_bind(pattern.clone());
+        qb.push(" ESCAPE '\\' OR COALESCE(p.source_url, '') ILIKE ");
+        qb.push_bind(pattern.clone());
+        qb.push(" ESCAPE '\\' OR p.tags_json ILIKE ");
+        qb.push_bind(pattern.clone());
+        qb.push(" ESCAPE '\\' OR EXISTS (SELECT 1 FROM item_filaments f WHERE f.item_id = p.id AND (f.material ILIKE ");
+        qb.push_bind(pattern.clone());
+        qb.push(" ESCAPE '\\' OR COALESCE(f.color_name, '') ILIKE ");
+        qb.push_bind(pattern);
+        qb.push(" ESCAPE '\\')))");
+    }
+
+    match query.archived {
+        ArchivedFilter::Only => {
+            qb.push(
+                " ORDER BY p.archived_at DESC, p.completed_at DESC NULLS LAST, p.updated_at DESC",
+            );
+        }
+        ArchivedFilter::Exclude | ArchivedFilter::Include => {
+            qb.push(" ORDER BY p.stage ASC, p.position ASC, p.created_at DESC");
         }
     }
-    Ok(out)
+
+    let effective_limit = if query.disable_default_limit {
+        query.limit.map(|l| l.max(1))
+    } else {
+        match query.archived {
+            ArchivedFilter::Only => Some(query.limit.unwrap_or(50).clamp(1, 200)),
+            ArchivedFilter::Exclude | ArchivedFilter::Include => {
+                query.limit.map(|l| l.clamp(1, 200))
+            }
+        }
+    };
+    if let Some(limit) = effective_limit {
+        qb.push(" LIMIT ");
+        qb.push_bind(limit);
+    }
+    if let Some(offset) = query.offset.map(|o| o.max(0)).filter(|&o| o > 0) {
+        qb.push(" OFFSET ");
+        qb.push_bind(offset);
+    }
+
+    let item_rows = qb.build().fetch_all(pool).await?;
+    if item_rows.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let items_data: Vec<ItemRowData> = item_rows.iter().map(row_to_item_data).collect();
+    let item_ids: Vec<String> = items_data.iter().map(|i| i.id.clone()).collect();
+
+    let files_rows = sqlx::query(
+        "SELECT id, item_id, original_filename, stored_path, file_type, file_size_bytes, is_sliced, parsed_metadata_json, created_at, pruned_at
+         FROM item_files WHERE item_id = ANY($1) ORDER BY created_at DESC",
+    )
+    .bind(&item_ids)
+    .fetch_all(pool)
+    .await?;
+
+    let mut files_by_item: HashMap<String, Vec<ItemFileResponse>> = HashMap::new();
+    for r in &files_rows {
+        let f = row_to_file_response(r);
+        files_by_item.entry(f.item_id.clone()).or_default().push(f);
+    }
+
+    let plates_rows = sqlx::query(
+        "SELECT id, item_id, file_id, plate_index, name, thumbnail_path, estimated_print_seconds,
+                filament_grams, quantity_target, quantity_printed, status
+         FROM item_plates WHERE item_id = ANY($1) ORDER BY plate_index ASC",
+    )
+    .bind(&item_ids)
+    .fetch_all(pool)
+    .await?;
+
+    let mut plates_by_item: HashMap<String, Vec<ItemPlateResponse>> = HashMap::new();
+    for r in &plates_rows {
+        let p = row_to_plate_response(r);
+        plates_by_item.entry(p.item_id.clone()).or_default().push(p);
+    }
+
+    let fil_rows = sqlx::query(
+        "SELECT id, item_id, plate_id, material, color_hex, color_name, grams, source
+         FROM item_filaments WHERE item_id = ANY($1) ORDER BY id ASC",
+    )
+    .bind(&item_ids)
+    .fetch_all(pool)
+    .await?;
+
+    let mut fils_by_item: HashMap<String, Vec<ItemFilamentResponse>> = HashMap::new();
+    for r in &fil_rows {
+        let f = row_to_filament_response(r);
+        fils_by_item.entry(f.item_id.clone()).or_default().push(f);
+    }
+
+    Ok(items_data
+        .into_iter()
+        .map(|row| {
+            let files = files_by_item.remove(&row.id).unwrap_or_default();
+            let plates = plates_by_item.remove(&row.id).unwrap_or_default();
+            let filaments = fils_by_item.remove(&row.id).unwrap_or_default();
+            assemble_print_item(row, files, plates, filaments, trays, external_spool)
+        })
+        .collect())
 }
 
 pub async fn get_item(
@@ -218,7 +511,8 @@ pub async fn get_item(
     let Some(row) = sqlx::query(
         "SELECT id, title, notes, stage, position, priority, source_url, source_site, thumbnail_path,
                 quantity_target, quantity_printed, printer_id, tags_json, estimated_print_seconds,
-                external_session_id, external_session_provider, created_at, updated_at, completed_at
+                external_session_id, external_session_provider, created_at, updated_at, completed_at,
+                archived_at, blobs_pruned_at
          FROM print_items WHERE id = $1",
     )
     .bind(id)
@@ -229,31 +523,13 @@ pub async fn get_item(
     };
 
     let files_rows = sqlx::query(
-        "SELECT id, item_id, original_filename, stored_path, file_type, file_size_bytes, is_sliced, parsed_metadata_json, created_at
+        "SELECT id, item_id, original_filename, stored_path, file_type, file_size_bytes, is_sliced, parsed_metadata_json, created_at, pruned_at
          FROM item_files WHERE item_id = $1 ORDER BY created_at DESC",
     )
     .bind(id)
     .fetch_all(pool)
     .await?;
-
-    let files: Vec<ItemFileResponse> = files_rows
-        .into_iter()
-        .map(|r| {
-            let file_id: String = r.get("id");
-            let meta: Option<String> = r.get("parsed_metadata_json");
-            ItemFileResponse {
-                download_url: format!("/api/files/{file_id}/download"),
-                id: file_id,
-                item_id: r.get("item_id"),
-                original_filename: r.get("original_filename"),
-                file_type: r.get("file_type"),
-                file_size_bytes: r.get("file_size_bytes"),
-                is_sliced: r.get("is_sliced"),
-                parsed_metadata: meta.and_then(|s| serde_json::from_str(&s).ok()),
-                created_at: r.get("created_at"),
-            }
-        })
-        .collect();
+    let files: Vec<ItemFileResponse> = files_rows.iter().map(row_to_file_response).collect();
 
     let plates_rows = sqlx::query(
         "SELECT id, item_id, file_id, plate_index, name, thumbnail_path, estimated_print_seconds,
@@ -263,26 +539,7 @@ pub async fn get_item(
     .bind(id)
     .fetch_all(pool)
     .await?;
-
-    let plates: Vec<ItemPlateResponse> = plates_rows
-        .into_iter()
-        .map(|r| {
-            let thumb: Option<String> = r.get("thumbnail_path");
-            ItemPlateResponse {
-                id: r.get("id"),
-                item_id: r.get("item_id"),
-                file_id: r.get("file_id"),
-                plate_index: r.get("plate_index"),
-                name: r.get("name"),
-                thumbnail_url: thumb.map(|f| format!("/api/thumbnails/{f}")),
-                estimated_print_seconds: r.get("estimated_print_seconds"),
-                filament_grams: r.get("filament_grams"),
-                quantity_target: r.get("quantity_target"),
-                quantity_printed: r.get("quantity_printed"),
-                status: r.get("status"),
-            }
-        })
-        .collect();
+    let plates: Vec<ItemPlateResponse> = plates_rows.iter().map(row_to_plate_response).collect();
 
     let fil_rows = sqlx::query(
         "SELECT id, item_id, plate_id, material, color_hex, color_name, grams, source
@@ -291,62 +548,17 @@ pub async fn get_item(
     .bind(id)
     .fetch_all(pool)
     .await?;
+    let filaments: Vec<ItemFilamentResponse> =
+        fil_rows.iter().map(row_to_filament_response).collect();
 
-    let filaments: Vec<ItemFilamentResponse> = fil_rows
-        .into_iter()
-        .map(|r| ItemFilamentResponse {
-            id: r.get("id"),
-            item_id: r.get("item_id"),
-            plate_id: r.get("plate_id"),
-            material: r.get("material"),
-            color_hex: r.get("color_hex"),
-            color_name: r.get("color_name"),
-            grams: r.get("grams"),
-            source: r.get("source"),
-        })
-        .collect();
-
-    let tags_json: String = row.get("tags_json");
-    let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
-    let thumb_path: Option<String> = row.get("thumbnail_path");
-    let match_input = select_filaments_for_ams_match(&filaments);
-    let ams_match = evaluate_item_match(&match_input, trays, external_spool);
-    let (plate_level_filaments, item_level_raw): (Vec<_>, Vec<_>) =
-        filaments.into_iter().partition(|f| f.plate_id.is_some());
-    let mut response_filaments = plate_level_filaments;
-    response_filaments.extend(deduplicate_filaments(&item_level_raw));
-
-    Ok(Some(PrintItemResponse {
-        id: row.get("id"),
-        title: row.get("title"),
-        notes: row.get("notes"),
-        stage: row.get("stage"),
-        position: row.get("position"),
-        priority: row.get("priority"),
-        source_url: row.get("source_url"),
-        source_site: row.get("source_site"),
-        thumbnail_url: thumb_path.map(|f| {
-            if f.starts_with("http://") || f.starts_with("https://") {
-                f
-            } else {
-                format!("/api/thumbnails/{f}")
-            }
-        }),
-        quantity_target: row.get("quantity_target"),
-        quantity_printed: row.get("quantity_printed"),
-        printer_id: row.get("printer_id"),
-        tags,
-        estimated_print_seconds: row.get("estimated_print_seconds"),
-        external_session_id: row.get("external_session_id"),
-        external_session_provider: row.get("external_session_provider"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
-        completed_at: row.get("completed_at"),
+    Ok(Some(assemble_print_item(
+        row_to_item_data(&row),
         files,
         plates,
-        filaments: response_filaments,
-        ams_match,
-    }))
+        filaments,
+        trays,
+        external_spool,
+    )))
 }
 
 pub async fn create_item(
@@ -449,7 +661,7 @@ pub async fn update_item(pool: &PgPool, id: &str, req: UpdateItemRequest) -> sql
     let existing = sqlx::query(
         "SELECT title, notes, stage, position, priority, source_url, source_site,
                 quantity_target, quantity_printed, printer_id, tags_json, estimated_print_seconds,
-                external_session_id, external_session_provider, completed_at
+                external_session_id, external_session_provider, completed_at, archived_at
          FROM print_items WHERE id = $1",
     )
     .bind(id)
@@ -504,6 +716,11 @@ pub async fn update_item(pool: &PgPool, id: &str, req: UpdateItemRequest) -> sql
     } else {
         None
     };
+    let archived_at: Option<String> = if stage == "done" {
+        row.get("archived_at")
+    } else {
+        None
+    };
 
     sqlx::query(
         "UPDATE print_items
@@ -511,8 +728,8 @@ pub async fn update_item(pool: &PgPool, id: &str, req: UpdateItemRequest) -> sql
              source_url = $6, source_site = $7, quantity_target = $8, quantity_printed = $9,
              printer_id = $10, tags_json = $11, estimated_print_seconds = $12,
              external_session_id = $13, external_session_provider = $14,
-             updated_at = $15, completed_at = $16
-         WHERE id = $17",
+             updated_at = $15, completed_at = $16, archived_at = $17
+         WHERE id = $18",
     )
     .bind(title.trim())
     .bind(notes)
@@ -530,6 +747,7 @@ pub async fn update_item(pool: &PgPool, id: &str, req: UpdateItemRequest) -> sql
     .bind(external_session_provider)
     .bind(&now)
     .bind(completed_at)
+    .bind(archived_at)
     .bind(id)
     .execute(pool)
     .await?;
@@ -557,7 +775,12 @@ pub async fn reorder_item(pool: &PgPool, req: ReorderItemRequest) -> sqlx::Resul
     };
 
     let res = sqlx::query(
-        "UPDATE print_items SET stage = $1, position = $2, updated_at = $3, completed_at = COALESCE($4, completed_at)
+        "UPDATE print_items
+         SET stage = $1,
+             position = $2,
+             updated_at = $3,
+             completed_at = COALESCE($4, completed_at),
+             archived_at = CASE WHEN $1 = 'done' THEN archived_at ELSE NULL END
          WHERE id = $5",
     )
     .bind(stage.as_str())
@@ -576,6 +799,390 @@ pub async fn delete_item(pool: &PgPool, id: &str) -> sqlx::Result<bool> {
         .bind(id)
         .execute(pool)
         .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BlobPruneSnapshot {
+    pub keys: Vec<String>,
+    pub file_ids: Vec<String>,
+    pub item_thumbnail_path: Option<String>,
+    pub plate_thumbnails: Vec<(String, String)>,
+}
+
+fn extract_file_blob_keys(
+    stored_path: &str,
+    file_type: &str,
+    meta_raw: Option<&str>,
+    keys: &mut BTreeSet<String>,
+) {
+    let default_prefix = if file_type == "image" {
+        "thumbnails"
+    } else {
+        "files"
+    };
+    if let Some(key) = safe_blob_key(stored_path, default_prefix) {
+        keys.insert(key);
+    }
+
+    if let Some(meta_str) = meta_raw {
+        if let Ok(meta) = serde_json::from_str::<serde_json::Value>(meta_str) {
+            if let Some(primary) = meta
+                .get("primary_thumbnail_filename")
+                .and_then(|v| v.as_str())
+            {
+                if let Some(key) = safe_blob_key(primary, "thumbnails") {
+                    keys.insert(key);
+                }
+            }
+            if let Some(plates) = meta.get("plates").and_then(|v| v.as_array()) {
+                for plate in plates {
+                    if let Some(thumb) = plate.get("thumbnail_filename").and_then(|v| v.as_str()) {
+                        if let Some(key) = safe_blob_key(thumb, "thumbnails") {
+                            keys.insert(key);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub async fn collect_item_blob_keys(pool: &PgPool, item_id: &str) -> sqlx::Result<Vec<String>> {
+    let mut keys = BTreeSet::new();
+
+    let item_thumb: Option<Option<String>> =
+        sqlx::query_scalar("SELECT thumbnail_path FROM print_items WHERE id = $1")
+            .bind(item_id)
+            .fetch_optional(pool)
+            .await?;
+    if let Some(Some(thumb)) = item_thumb {
+        if let Some(key) = safe_blob_key(&thumb, "thumbnails") {
+            keys.insert(key);
+        }
+    }
+
+    let plate_thumbs: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT thumbnail_path FROM item_plates WHERE item_id = $1")
+            .bind(item_id)
+            .fetch_all(pool)
+            .await?;
+    for thumb in plate_thumbs.into_iter().flatten() {
+        if let Some(key) = safe_blob_key(&thumb, "thumbnails") {
+            keys.insert(key);
+        }
+    }
+
+    let file_rows = sqlx::query(
+        "SELECT stored_path, file_type, parsed_metadata_json FROM item_files WHERE item_id = $1",
+    )
+    .bind(item_id)
+    .fetch_all(pool)
+    .await?;
+    for row in file_rows {
+        let stored_path: String = row.get("stored_path");
+        let file_type: String = row.get("file_type");
+        let meta_raw: Option<String> = row.get("parsed_metadata_json");
+        extract_file_blob_keys(&stored_path, &file_type, meta_raw.as_deref(), &mut keys);
+    }
+
+    Ok(keys.into_iter().collect())
+}
+
+pub async fn collect_item_prune_snapshot(
+    pool: &PgPool,
+    item_id: &str,
+) -> sqlx::Result<Option<BlobPruneSnapshot>> {
+    let item_row = sqlx::query(
+        "SELECT thumbnail_path, archived_at, blobs_pruned_at FROM print_items WHERE id = $1",
+    )
+    .bind(item_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(item_row) = item_row else {
+        return Ok(None);
+    };
+    let archived_at: Option<String> = item_row.get("archived_at");
+    let blobs_pruned_at: Option<String> = item_row.get("blobs_pruned_at");
+    if archived_at.is_none() || blobs_pruned_at.is_some() {
+        return Ok(None);
+    }
+
+    let mut keys = BTreeSet::new();
+    let mut item_thumbnail_path = None;
+    let raw_item_thumb: Option<String> = item_row.get("thumbnail_path");
+    if let Some(thumb) = raw_item_thumb {
+        if let Some(key) = safe_blob_key(&thumb, "thumbnails") {
+            keys.insert(key);
+            item_thumbnail_path = Some(thumb);
+        }
+    }
+
+    let plate_rows = sqlx::query("SELECT id, thumbnail_path FROM item_plates WHERE item_id = $1")
+        .bind(item_id)
+        .fetch_all(pool)
+        .await?;
+    let mut plate_thumbnails = Vec::new();
+    for row in plate_rows {
+        let plate_id: String = row.get("id");
+        let raw_thumb: Option<String> = row.get("thumbnail_path");
+        if let Some(thumb) = raw_thumb {
+            if let Some(key) = safe_blob_key(&thumb, "thumbnails") {
+                keys.insert(key);
+                plate_thumbnails.push((plate_id, thumb));
+            }
+        }
+    }
+
+    let file_rows = sqlx::query(
+        "SELECT id, stored_path, file_type, parsed_metadata_json
+         FROM item_files
+         WHERE item_id = $1 AND pruned_at IS NULL",
+    )
+    .bind(item_id)
+    .fetch_all(pool)
+    .await?;
+    let mut file_ids = Vec::with_capacity(file_rows.len());
+    for row in file_rows {
+        let file_id: String = row.get("id");
+        let stored_path: String = row.get("stored_path");
+        let file_type: String = row.get("file_type");
+        let meta_raw: Option<String> = row.get("parsed_metadata_json");
+        file_ids.push(file_id);
+        extract_file_blob_keys(&stored_path, &file_type, meta_raw.as_deref(), &mut keys);
+    }
+
+    Ok(Some(BlobPruneSnapshot {
+        keys: keys.into_iter().collect(),
+        file_ids,
+        item_thumbnail_path,
+        plate_thumbnails,
+    }))
+}
+
+pub async fn archive_item(pool: &PgPool, id: &str) -> sqlx::Result<ArchiveOutcome> {
+    let row = sqlx::query("SELECT stage, archived_at FROM print_items WHERE id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+
+    let Some(row) = row else {
+        return Ok(ArchiveOutcome::NotFound);
+    };
+    let stage: String = row.get("stage");
+    if stage != "done" {
+        return Ok(ArchiveOutcome::NotDone);
+    }
+    let existing_archived: Option<String> = row.get("archived_at");
+    if existing_archived.is_some() {
+        return Ok(ArchiveOutcome::Archived);
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let res = sqlx::query(
+        "UPDATE print_items
+         SET archived_at = $1, updated_at = $1
+         WHERE id = $2 AND stage = 'done' AND archived_at IS NULL",
+    )
+    .bind(&now)
+    .bind(id)
+    .execute(pool)
+    .await?;
+
+    if res.rows_affected() > 0 {
+        return Ok(ArchiveOutcome::Archived);
+    }
+
+    let recheck = sqlx::query("SELECT stage, archived_at FROM print_items WHERE id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    match recheck {
+        None => Ok(ArchiveOutcome::NotFound),
+        Some(r) => {
+            let st: String = r.get("stage");
+            let arch: Option<String> = r.get("archived_at");
+            if st != "done" {
+                Ok(ArchiveOutcome::NotDone)
+            } else if arch.is_some() {
+                Ok(ArchiveOutcome::Archived)
+            } else {
+                Ok(ArchiveOutcome::NotDone)
+            }
+        }
+    }
+}
+
+pub async fn unarchive_item(pool: &PgPool, id: &str) -> sqlx::Result<bool> {
+    let now = Utc::now().to_rfc3339();
+    let res = sqlx::query(
+        "UPDATE print_items
+         SET archived_at = NULL, updated_at = $1
+         WHERE id = $2",
+    )
+    .bind(&now)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+pub async fn reprint_item(pool: &PgPool, id: &str) -> sqlx::Result<bool> {
+    let now = Utc::now().to_rfc3339();
+    let res = sqlx::query(
+        "UPDATE print_items
+         SET stage = 'ready',
+             quantity_printed = 0,
+             completed_at = NULL,
+             archived_at = NULL,
+             position = COALESCE((SELECT MAX(position) FROM print_items WHERE stage = 'ready'), 0) + 1000,
+             updated_at = $1
+         WHERE id = $2",
+    )
+    .bind(&now)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+pub async fn list_archive_candidates(
+    pool: &PgPool,
+) -> sqlx::Result<Vec<(String, Option<String>, String)>> {
+    let rows = sqlx::query(
+        "SELECT id, completed_at, updated_at
+         FROM print_items
+         WHERE stage = 'done' AND archived_at IS NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| (r.get("id"), r.get("completed_at"), r.get("updated_at")))
+        .collect())
+}
+
+pub async fn mark_items_archived(pool: &PgPool, ids: &[String], now: &str) -> sqlx::Result<u64> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let res = sqlx::query(
+        "UPDATE print_items
+         SET archived_at = $1, updated_at = $1
+         WHERE id = ANY($2) AND stage = 'done' AND archived_at IS NULL",
+    )
+    .bind(now)
+    .bind(ids)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+pub async fn list_blob_prune_candidates(pool: &PgPool) -> sqlx::Result<Vec<(String, String)>> {
+    let rows = sqlx::query(
+        "SELECT id, archived_at
+         FROM print_items
+         WHERE archived_at IS NOT NULL AND blobs_pruned_at IS NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|r| (r.get("id"), r.get("archived_at")))
+        .collect())
+}
+
+pub async fn mark_item_blobs_pruned(
+    pool: &PgPool,
+    item_id: &str,
+    snapshot: &BlobPruneSnapshot,
+    now: &str,
+) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+
+    let state = sqlx::query(
+        "SELECT archived_at, blobs_pruned_at FROM print_items WHERE id = $1 FOR UPDATE",
+    )
+    .bind(item_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = state else {
+        tx.rollback().await?;
+        return Ok(false);
+    };
+    let archived_at: Option<String> = row.get("archived_at");
+    let blobs_pruned_at: Option<String> = row.get("blobs_pruned_at");
+    if archived_at.is_none() || blobs_pruned_at.is_some() {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+
+    if !snapshot.file_ids.is_empty() {
+        sqlx::query(
+            "UPDATE item_files
+             SET pruned_at = $1
+             WHERE item_id = $2 AND id = ANY($3) AND pruned_at IS NULL",
+        )
+        .bind(now)
+        .bind(item_id)
+        .bind(&snapshot.file_ids)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    for (plate_id, thumb) in &snapshot.plate_thumbnails {
+        sqlx::query(
+            "UPDATE item_plates
+             SET thumbnail_path = NULL
+             WHERE item_id = $1 AND id = $2 AND thumbnail_path = $3",
+        )
+        .bind(item_id)
+        .bind(plate_id)
+        .bind(thumb)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    if let Some(ref thumb) = snapshot.item_thumbnail_path {
+        sqlx::query(
+            "UPDATE print_items
+             SET thumbnail_path = NULL, updated_at = $1
+             WHERE id = $2 AND thumbnail_path = $3",
+        )
+        .bind(now)
+        .bind(item_id)
+        .bind(thumb)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let has_new_unpruned_files: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM item_files WHERE item_id = $1 AND pruned_at IS NULL)",
+    )
+    .bind(item_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if has_new_unpruned_files {
+        tx.commit().await?;
+        return Ok(false);
+    }
+
+    let res = sqlx::query(
+        "UPDATE print_items
+         SET blobs_pruned_at = $1,
+             updated_at = $1
+         WHERE id = $2 AND archived_at IS NOT NULL AND blobs_pruned_at IS NULL",
+    )
+    .bind(now)
+    .bind(item_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
     Ok(res.rows_affected() > 0)
 }
 
@@ -693,12 +1300,16 @@ pub async fn record_uploaded_file(
     .await?;
 
     if file_type == "image" {
-        sqlx::query("UPDATE print_items SET thumbnail_path = $1, updated_at = $2 WHERE id = $3")
-            .bind(stored_path)
-            .bind(&now)
-            .bind(item_id)
-            .execute(pool)
-            .await?;
+        sqlx::query(
+            "UPDATE print_items
+             SET thumbnail_path = $1, blobs_pruned_at = NULL, updated_at = $2
+             WHERE id = $3",
+        )
+        .bind(stored_path)
+        .bind(&now)
+        .bind(item_id)
+        .execute(pool)
+        .await?;
         return Ok(());
     }
 
@@ -772,6 +1383,7 @@ pub async fn record_uploaded_file(
              SET thumbnail_path = COALESCE($1, thumbnail_path),
                  estimated_print_seconds = COALESCE($2, estimated_print_seconds),
                  stage = CASE WHEN stage = 'idea' THEN 'ready' ELSE stage END,
+                 blobs_pruned_at = NULL,
                  updated_at = $3
              WHERE id = $4",
         )
@@ -781,6 +1393,12 @@ pub async fn record_uploaded_file(
         .bind(item_id)
         .execute(pool)
         .await?;
+    } else {
+        sqlx::query("UPDATE print_items SET blobs_pruned_at = NULL, updated_at = $1 WHERE id = $2")
+            .bind(&now)
+            .bind(item_id)
+            .execute(pool)
+            .await?;
     }
 
     Ok(())
@@ -789,9 +1407,9 @@ pub async fn record_uploaded_file(
 pub async fn get_file_record(
     pool: &PgPool,
     file_id: &str,
-) -> sqlx::Result<Option<(String, String, String)>> {
+) -> sqlx::Result<Option<(String, String, String, Option<String>)>> {
     let row = sqlx::query(
-        "SELECT original_filename, stored_path, file_type FROM item_files WHERE id = $1",
+        "SELECT original_filename, stored_path, file_type, pruned_at FROM item_files WHERE id = $1",
     )
     .bind(file_id)
     .fetch_optional(pool)
@@ -802,6 +1420,7 @@ pub async fn get_file_record(
             r.get("original_filename"),
             r.get("stored_path"),
             r.get("file_type"),
+            r.get("pruned_at"),
         )
     }))
 }
@@ -811,7 +1430,8 @@ pub async fn get_latest_3mf_for_item(
     item_id: &str,
 ) -> sqlx::Result<Option<(String, String)>> {
     let row = sqlx::query(
-        "SELECT id, original_filename FROM item_files WHERE item_id = $1 AND file_type = '3mf'
+        "SELECT id, original_filename FROM item_files
+         WHERE item_id = $1 AND file_type = '3mf' AND pruned_at IS NULL
          ORDER BY created_at DESC LIMIT 1",
     )
     .bind(item_id)
@@ -1762,5 +2382,482 @@ mod tests {
 
         let _ = delete_item(&pool, &id).await;
         let _ = delete_item(&pool, &bare_id).await;
+    }
+
+    #[test]
+    fn escape_like_pattern_escapes_wildcards_and_backslash() {
+        assert_eq!(escape_like_pattern("plain text"), "plain text");
+        assert_eq!(
+            escape_like_pattern("100%_test\\path"),
+            "100\\%\\_test\\\\path"
+        );
+        assert_eq!(escape_like_pattern(""), "");
+    }
+
+    #[test]
+    fn archived_filter_parses_case_insensitively() {
+        assert_eq!(
+            ArchivedFilter::parse("exclude"),
+            Some(ArchivedFilter::Exclude)
+        );
+        assert_eq!(ArchivedFilter::parse("ONLY"), Some(ArchivedFilter::Only));
+        assert_eq!(
+            ArchivedFilter::parse(" Include "),
+            Some(ArchivedFilter::Include)
+        );
+        assert_eq!(ArchivedFilter::parse("all"), None);
+        assert_eq!(ArchivedFilter::parse(""), None);
+    }
+
+    #[tokio::test]
+    async fn archive_unarchive_reprint_search_and_batch_parity() {
+        let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
+            eprintln!("Skipping Postgres integration test (TEST_DATABASE_URL not set)");
+            return;
+        };
+        let admin_pool = PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&url)
+            .await
+            .unwrap();
+        let schema = format!("db_archive_test_{}", Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA \"{schema}\"")))
+            .execute(&admin_pool)
+            .await
+            .unwrap();
+        let separator = if url.contains('?') { '&' } else { '?' };
+        let scoped_url = format!("{url}{separator}options=-c%20search_path%3D{schema}");
+        let pool = init_pool(&scoped_url).await.unwrap();
+
+        let ready_id = create_item(
+            &pool,
+            CreateItemRequest {
+                title: "Active Ready Item".to_string(),
+                notes: "".to_string(),
+                stage: Some("ready".to_string()),
+                priority: None,
+                source_url: None,
+                source_site: None,
+                thumbnail_url: None,
+                quantity_target: Some(1),
+                printer_id: None,
+                tags: vec!["active".to_string()],
+                estimated_print_seconds: None,
+                filaments: vec![],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            archive_item(&pool, &ready_id).await.unwrap(),
+            ArchiveOutcome::NotDone
+        );
+        assert_eq!(
+            archive_item(&pool, "non-existent").await.unwrap(),
+            ArchiveOutcome::NotFound
+        );
+
+        let done_one_id = create_item(
+            &pool,
+            CreateItemRequest {
+                title: "100% Bracket_V2".to_string(),
+                notes: "Mount for workshop".to_string(),
+                stage: Some("done".to_string()),
+                priority: Some("high".to_string()),
+                source_url: Some("https://makerworld.com/en/models/99".to_string()),
+                source_site: None,
+                thumbnail_url: None,
+                quantity_target: Some(3),
+                printer_id: None,
+                tags: vec!["bracket".to_string()],
+                estimated_print_seconds: Some(1200),
+                filaments: vec![FilamentInput {
+                    material: "PETG".to_string(),
+                    color_hex: Some("#FF5500".to_string()),
+                    color_name: Some("Signal Orange".to_string()),
+                    grams: Some(35.0),
+                }],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        let done_two_id = create_item(
+            &pool,
+            CreateItemRequest {
+                title: "Gridfinity Divider".to_string(),
+                notes: "Plain divider".to_string(),
+                stage: Some("done".to_string()),
+                priority: None,
+                source_url: None,
+                source_site: None,
+                thumbnail_url: None,
+                quantity_target: Some(1),
+                printer_id: None,
+                tags: vec!["desk".to_string()],
+                estimated_print_seconds: None,
+                filaments: vec![FilamentInput {
+                    material: "PLA".to_string(),
+                    color_hex: Some("#111111".to_string()),
+                    color_name: None,
+                    grams: Some(10.0),
+                }],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        // Add print_history to done_one_id and verify reprint preserves it
+        sqlx::query(
+            "INSERT INTO print_history (id, item_id, plate_id, printer_id, gcode_file_name, started_at, finished_at, outcome)
+             VALUES ($1, $2, NULL, NULL, 'bracket.gcode', '2026-01-01T00:00:00Z', '2026-01-01T01:00:00Z', 'completed')",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(&done_one_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Add a sample 3mf so files/plates/filaments batch-load matches get_item
+        let sample_bytes = crate::threemf::build_sample_sliced_3mf();
+        let file_id = Uuid::new_v4().to_string();
+        let parsed = crate::threemf::parse_3mf_bytes(&sample_bytes, &file_id).unwrap();
+        record_uploaded_file(
+            &pool,
+            &file_id,
+            &done_one_id,
+            "bracket.3mf",
+            "bracket.3mf",
+            "3mf",
+            sample_bytes.len() as i64,
+            Some(&parsed),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            archive_item(&pool, &done_one_id).await.unwrap(),
+            ArchiveOutcome::Archived
+        );
+        let first_archived_at = get_item(&pool, &done_one_id, &[], None)
+            .await
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .unwrap();
+        // Idempotent second call preserves original archived_at
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        assert_eq!(
+            archive_item(&pool, &done_one_id).await.unwrap(),
+            ArchiveOutcome::Archived
+        );
+        assert_eq!(
+            get_item(&pool, &done_one_id, &[], None)
+                .await
+                .unwrap()
+                .unwrap()
+                .archived_at
+                .as_deref(),
+            Some(first_archived_at.as_str())
+        );
+
+        assert_eq!(
+            archive_item(&pool, &done_two_id).await.unwrap(),
+            ArchiveOutcome::Archived
+        );
+
+        // Default list_items excludes archived items
+        let active = list_items(&pool, &[], None).await.unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, ready_id);
+
+        // Archived=only and batch-loaded parity with get_item
+        let archived_only = list_items_filtered(
+            &pool,
+            &ListItemsQuery {
+                archived: ArchivedFilter::Only,
+                ..Default::default()
+            },
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(archived_only.len(), 2);
+        let listed_one = archived_only.iter().find(|i| i.id == done_one_id).unwrap();
+        let single_one = get_item(&pool, &done_one_id, &[], None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(listed_one.files.len(), single_one.files.len());
+        assert_eq!(listed_one.plates.len(), single_one.plates.len());
+        assert_eq!(listed_one.filaments.len(), single_one.filaments.len());
+        assert_eq!(listed_one.archived_at, single_one.archived_at);
+
+        // Archived=include returns all 3
+        let all = list_items_filtered(
+            &pool,
+            &ListItemsQuery {
+                archived: ArchivedFilter::Include,
+                ..Default::default()
+            },
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(all.len(), 3);
+
+        // q search escapes % and _ literally and searches filament material
+        let pct_search = list_items_filtered(
+            &pool,
+            &ListItemsQuery {
+                archived: ArchivedFilter::Only,
+                q: Some("100%".to_string()),
+                ..Default::default()
+            },
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(pct_search.len(), 1);
+        assert_eq!(pct_search[0].id, done_one_id);
+
+        let underscore_search = list_items_filtered(
+            &pool,
+            &ListItemsQuery {
+                archived: ArchivedFilter::Only,
+                q: Some("_V2".to_string()),
+                ..Default::default()
+            },
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(underscore_search.len(), 1);
+
+        let material_search = list_items_filtered(
+            &pool,
+            &ListItemsQuery {
+                archived: ArchivedFilter::Only,
+                q: Some("petg".to_string()),
+                ..Default::default()
+            },
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(material_search.len(), 1);
+        assert_eq!(material_search[0].id, done_one_id);
+
+        // limit and offset pagination
+        let page1 = list_items_filtered(
+            &pool,
+            &ListItemsQuery {
+                archived: ArchivedFilter::Only,
+                limit: Some(1),
+                offset: Some(0),
+                ..Default::default()
+            },
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+        let page2 = list_items_filtered(
+            &pool,
+            &ListItemsQuery {
+                archived: ArchivedFilter::Only,
+                limit: Some(1),
+                offset: Some(1),
+                ..Default::default()
+            },
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page1.len(), 1);
+        assert_eq!(page2.len(), 1);
+        assert_ne!(page1[0].id, page2[0].id);
+
+        // unarchive restores to done active board
+        assert!(unarchive_item(&pool, &done_two_id).await.unwrap());
+        let unarchived = get_item(&pool, &done_two_id, &[], None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(unarchived.stage, "done");
+        assert!(unarchived.archived_at.is_none());
+
+        // moving out of done via update_item or reorder_item clears archived_at
+        assert_eq!(
+            archive_item(&pool, &done_two_id).await.unwrap(),
+            ArchiveOutcome::Archived
+        );
+        assert!(update_item(
+            &pool,
+            &done_two_id,
+            UpdateItemRequest {
+                title: None,
+                notes: None,
+                stage: Some("ready".to_string()),
+                position: None,
+                priority: None,
+                source_url: None,
+                source_site: None,
+                quantity_target: None,
+                quantity_printed: None,
+                printer_id: None,
+                tags: None,
+                estimated_print_seconds: None,
+                filaments: None,
+                external_session_id: None,
+                external_session_provider: None,
+            }
+        )
+        .await
+        .unwrap());
+        assert!(get_item(&pool, &done_two_id, &[], None)
+            .await
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_none());
+
+        sqlx::query("UPDATE print_items SET stage = 'done', archived_at = '2026-01-01T00:00:00Z' WHERE id = $1")
+            .bind(&done_two_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(reorder_item(
+            &pool,
+            ReorderItemRequest {
+                item_id: done_two_id.clone(),
+                stage: "printing".to_string(),
+                position: 500.0,
+            }
+        )
+        .await
+        .unwrap());
+        assert!(get_item(&pool, &done_two_id, &[], None)
+            .await
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_none());
+
+        // reprint_item moves archived item to ready, resets quantity_printed, clears completed_at/archived_at, preserves print_history
+        assert!(reprint_item(&pool, &done_one_id).await.unwrap());
+        let reprinted = get_item(&pool, &done_one_id, &[], None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reprinted.stage, "ready");
+        assert_eq!(reprinted.quantity_printed, 0);
+        assert!(reprinted.completed_at.is_none());
+        assert!(reprinted.archived_at.is_none());
+        let history_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM print_history WHERE item_id = $1")
+                .bind(&done_one_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(history_count, 1);
+
+        // Re-uploading a .3mf or image to a pruned item clears blobs_pruned_at while keeping old pruned_at intact
+        sqlx::query(
+            "UPDATE print_items SET stage = 'done', archived_at = '2026-09-01T00:00:00Z', blobs_pruned_at = '2026-10-01T00:00:00Z' WHERE id = $1",
+        )
+        .bind(&done_one_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE item_files SET pruned_at = '2026-10-01T00:00:00Z' WHERE id = $1")
+            .bind(&file_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let new_file_id = Uuid::new_v4().to_string();
+        let new_parsed = crate::threemf::parse_3mf_bytes(&sample_bytes, &new_file_id).unwrap();
+        record_uploaded_file(
+            &pool,
+            &new_file_id,
+            &done_one_id,
+            "reupload.3mf",
+            "reupload.3mf",
+            "3mf",
+            sample_bytes.len() as i64,
+            Some(&new_parsed),
+        )
+        .await
+        .unwrap();
+
+        let after_reupload = get_item(&pool, &done_one_id, &[], None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(after_reupload.blobs_pruned_at.is_none());
+        let old_file_row = after_reupload
+            .files
+            .iter()
+            .find(|f| f.id == file_id)
+            .unwrap();
+        assert!(old_file_row.pruned_at.is_some());
+        let new_file_row = after_reupload
+            .files
+            .iter()
+            .find(|f| f.id == new_file_id)
+            .unwrap();
+        assert!(new_file_row.pruned_at.is_none());
+        let candidates = list_blob_prune_candidates(&pool).await.unwrap();
+        assert!(candidates.iter().any(|(id, _)| id == &done_one_id));
+
+        // Image upload to a pruned item also clears blobs_pruned_at
+        sqlx::query(
+            "UPDATE print_items SET blobs_pruned_at = '2026-11-01T00:00:00Z' WHERE id = $1",
+        )
+        .bind(&done_one_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let img_id = Uuid::new_v4().to_string();
+        record_uploaded_file(
+            &pool,
+            &img_id,
+            &done_one_id,
+            "photo.png",
+            "photo.png",
+            "image",
+            256,
+            None,
+        )
+        .await
+        .unwrap();
+        let after_img = get_item(&pool, &done_one_id, &[], None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(after_img.blobs_pruned_at.is_none());
+        assert_eq!(
+            after_img.thumbnail_url.as_deref(),
+            Some("/api/thumbnails/photo.png")
+        );
+
+        pool.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP SCHEMA \"{schema}\" CASCADE"
+        )))
+        .execute(&admin_pool)
+        .await
+        .unwrap();
     }
 }

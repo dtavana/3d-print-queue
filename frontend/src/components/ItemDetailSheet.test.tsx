@@ -11,6 +11,9 @@ vi.mock('@/lib/api', () => ({
     updatePlate: vi.fn(),
     uploadFile: vi.fn(),
     deleteItem: vi.fn(),
+    archiveItem: vi.fn(),
+    unarchiveItem: vi.fn(),
+    reprintItem: vi.fn(),
   },
 }))
 
@@ -231,5 +234,111 @@ describe('ItemDetailSheet', () => {
       expect(screen.getByText('Network offline')).toBeTruthy()
     })
     expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('shows Archive button only for active done items and invokes archiveItem', async () => {
+    const doneItem = { ...makeItem('item-done', 'Done Part'), stage: 'done' as const }
+    const archivedResult = { ...doneItem, archived_at: '2026-12-29T00:00:00Z' }
+    vi.mocked(api.archiveItem).mockResolvedValueOnce(archivedResult)
+    const onUpdated = vi.fn()
+
+    const { rerender } = render(
+      <ItemDetailSheet
+        item={makeItem('item-ready', 'Ready Part')}
+        open={true}
+        onOpenChange={vi.fn()}
+        onUpdated={onUpdated}
+        onDeleted={vi.fn()}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: 'Archive' })).toBeNull()
+
+    rerender(
+      <ItemDetailSheet
+        item={doneItem}
+        open={true}
+        onOpenChange={vi.fn()}
+        onUpdated={onUpdated}
+        onDeleted={vi.fn()}
+      />,
+    )
+    const archiveBtn = screen.getByRole('button', { name: 'Archive' })
+    fireEvent.click(archiveBtn)
+
+    await waitFor(() => {
+      expect(api.archiveItem).toHaveBeenCalledWith('item-done')
+      expect(onUpdated).toHaveBeenCalledWith(archivedResult)
+    })
+  })
+
+  it('renders archived and pruned-blob states cleanly and controls Studio button by source_url', async () => {
+    const baseItem = makeItem('item-pruned', 'Pruned Part')
+    const prunedArchivedNoUrl: PrintItem = {
+      ...baseItem,
+      stage: 'done',
+      thumbnail_url: '/api/thumbnails/pruned.png',
+      archived_at: '2026-11-01T00:00:00Z',
+      blobs_pruned_at: '2026-12-01T00:00:00Z',
+      files: [
+        {
+          ...baseItem.files[0],
+          pruned_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+    }
+
+    const unarchivedItem = { ...prunedArchivedNoUrl, archived_at: null }
+    const reprintedItem = {
+      ...prunedArchivedNoUrl,
+      stage: 'ready' as const,
+      quantity_printed: 0,
+      completed_at: null,
+      archived_at: null,
+    }
+    vi.mocked(api.unarchiveItem).mockResolvedValueOnce(unarchivedItem)
+    vi.mocked(api.reprintItem).mockResolvedValueOnce(reprintedItem)
+    const onUpdated = vi.fn()
+
+    const { rerender } = render(
+      <ItemDetailSheet
+        item={prunedArchivedNoUrl}
+        open={true}
+        onOpenChange={vi.fn()}
+        onUpdated={onUpdated}
+        onDeleted={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('Archived')).toBeTruthy()
+    expect(screen.getByText('Files pruned')).toBeTruthy()
+    expect(screen.getByText('Pruned')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: /Download/i })).toBeNull()
+    expect(document.querySelector('img[src="/api/thumbnails/pruned.png"]')).toBeNull()
+    expect(
+      (screen.getByRole('button', { name: /Open in Bambu Studio/i }) as HTMLButtonElement).disabled,
+    ).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unarchive' }))
+    await waitFor(() => expect(onUpdated).toHaveBeenCalledWith(unarchivedItem))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reprint' }))
+    await waitFor(() => expect(onUpdated).toHaveBeenCalledWith(reprintedItem))
+
+    // When source_url exists, Open in Bambu Studio remains enabled even when .3mf is pruned
+    rerender(
+      <ItemDetailSheet
+        item={{
+          ...prunedArchivedNoUrl,
+          source_url: 'https://makerworld.com/en/models/42',
+        }}
+        open={true}
+        onOpenChange={vi.fn()}
+        onUpdated={onUpdated}
+        onDeleted={vi.fn()}
+      />,
+    )
+    expect(
+      (screen.getByRole('button', { name: /Open in Bambu Studio/i }) as HTMLButtonElement).disabled,
+    ).toBe(false)
   })
 })

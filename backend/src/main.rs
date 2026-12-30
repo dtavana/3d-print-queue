@@ -8,6 +8,7 @@ mod mcp;
 mod models;
 mod mqtt;
 mod prototype_hooks;
+mod retention;
 mod scraper;
 mod storage;
 mod studio;
@@ -50,6 +51,12 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     }
+    retention::spawn_retention_task(
+        pool.clone(),
+        storage.clone(),
+        config.clone(),
+        events_tx.clone(),
+    );
 
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));
     let state = AppState {
