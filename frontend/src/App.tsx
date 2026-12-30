@@ -170,6 +170,9 @@ export default function App() {
     setItems((prev) => prev.filter((i) => i.id !== itemId))
   }, [])
 
+  const queuedCount = useMemo(() => items.filter((i) => i.stage !== 'done').length, [items])
+  const readyCount = useMemo(() => items.filter((i) => i.stage === 'ready').length, [items])
+
   const handleMoveItem = async (itemId: string, newStage: ItemStage, newPosition: number) => {
     const seq = ++moveSeqRef.current
     const now = new Date().toISOString()
@@ -221,7 +224,7 @@ export default function App() {
                 PrintQueue
               </h1>
               <p className="mt-0.5 text-[11px] text-muted-foreground">
-                {items.length} queued · {items.filter((i) => i.stage === 'ready').length} ready
+                {queuedCount} queued · {readyCount} ready
               </p>
             </div>
           </div>

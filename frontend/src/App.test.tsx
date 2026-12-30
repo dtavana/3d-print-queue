@@ -745,6 +745,56 @@ describe('App SSE refresh and optimistic move handling', () => {
   })
 })
 
+describe('App header queue summary', () => {
+  const mockListItems = vi.mocked(api.listItems)
+  const mockListPrinters = vi.mocked(api.listPrinters)
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    MockEventSource.instances = []
+    vi.stubGlobal('EventSource', MockEventSource)
+    vi.clearAllMocks()
+    mockListPrinters.mockResolvedValue([makePrinter()])
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('excludes done items when only completed prints exist', async () => {
+    mockListItems.mockResolvedValueOnce([
+      makeItem({
+        id: 'done-1',
+        title: 'Finished Print',
+        stage: 'done',
+        completed_at: '2026-12-29T20:00:00Z',
+      }),
+    ])
+
+    const { container } = render(<App />)
+
+    await waitFor(() => expect(getColumnCount(container, 'done')).toBe(1))
+    const header = container.querySelector('header') as HTMLElement
+    expect(within(header).getByText('0 queued · 0 ready')).toBeTruthy()
+  })
+
+  it('counts idea, ready, and printing items as queued while excluding done items', async () => {
+    mockListItems.mockResolvedValueOnce([
+      makeItem({ id: 'idea-1', title: 'Idea Part', stage: 'idea' }),
+      makeItem({ id: 'ready-1', title: 'Ready Part', stage: 'ready' }),
+      makeItem({ id: 'printing-1', title: 'Printing Part', stage: 'printing' }),
+      makeItem({ id: 'done-1', title: 'Done One', stage: 'done' }),
+      makeItem({ id: 'done-2', title: 'Done Two', stage: 'done' }),
+    ])
+
+    const { container } = render(<App />)
+
+    await waitFor(() => expect(getColumnCount(container, 'done')).toBe(2))
+    const header = container.querySelector('header') as HTMLElement
+    expect(within(header).getByText('3 queued · 1 ready')).toBeTruthy()
+  })
+})
+
 function makePrinterStateForTest(): PrinterLiveState {
   return makeLiveState()
 }
