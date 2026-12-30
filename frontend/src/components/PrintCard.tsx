@@ -11,6 +11,7 @@ import {
 } from '@/lib/ams'
 import type { PrintItem } from '@/lib/types'
 import { Badge } from './ui/badge'
+import { FilamentSwatch } from './FilamentSwatch'
 import { cn } from '@/lib/utils'
 
 interface PrintCardProps {
@@ -105,12 +106,7 @@ export function PrintCardContent({
         </div>
         <div className="hidden sm:flex items-center gap-2">
           {filamentList.slice(0, 4).map((f) => (
-            <span
-              key={f.id}
-              title={f.material}
-              className="h-3 w-3 rounded-full border border-swatch-border"
-              style={{ backgroundColor: f.color_hex ?? '#52525b' }}
-            />
+            <FilamentSwatch key={f.id} colorHex={f.color_hex} size="md" title={f.material} />
           ))}
           {amsLabel && <Badge variant={amsVariant}>{amsLabel}</Badge>}
         </div>
@@ -218,10 +214,7 @@ export function PrintCardContent({
                   className="inline-flex items-center gap-1 rounded bg-secondary/70 px-1.5 py-0.5 text-[10px] text-secondary-foreground"
                   title={`${f.material}${f.color_hex ? ` (${f.color_hex})` : ''}`}
                 >
-                  <span
-                    className="h-2 w-2 rounded-full border border-swatch-border"
-                    style={{ backgroundColor: f.color_hex ?? '#52525b' }}
-                  />
+                  <FilamentSwatch colorHex={f.color_hex} size="sm" />
                   {f.material}
                 </span>
               ))}
